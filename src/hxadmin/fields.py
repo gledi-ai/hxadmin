@@ -1,6 +1,6 @@
 import enum
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from sqlalchemy import (
     JSON,
@@ -86,6 +86,24 @@ class Field:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtraField:
+    """An input on a model form whose value is passed to `on_save_form`."""
+
+    name: str
+    kind: FieldKind
+    label: str = ""
+    required: bool = False
+    choices: tuple[tuple[str, str], ...] = ()
+    widget: Widget | None = None
+    help_text: str | None = None
+    readonly: ClassVar[bool] = False
+
+    def __post_init__(self) -> None:
+        if self.label == "":
+            object.__setattr__(self, "label", label_for(self.name))
+
+
+@dataclass(frozen=True, slots=True)
 class RelationField:
     name: str
     label: str
@@ -95,6 +113,9 @@ class RelationField:
     kind: Literal["relation"] = "relation"
     required: bool = False
     help_text: str | None = None
+
+
+type FormControl = Field | RelationField | ExtraField
 
 
 _KINDS: tuple[tuple[type[TypeEngine[Any]], FieldKind], ...] = (
@@ -145,14 +166,14 @@ _HALF_WIDGETS: frozenset[str] = frozenset(
 )
 
 
-def field_widget(field: Field | RelationField) -> Widget | Literal["relation"]:
+def field_widget(field: FormControl) -> Widget | Literal["relation"]:
     """The widget a form renders for `field`: its override, else the default for its kind."""
     if isinstance(field, RelationField):
         return "relation"
     return field.widget or default_widget(field.kind)
 
 
-def field_width(field: Field | RelationField) -> Literal["half", "full"]:
+def field_width(field: FormControl) -> Literal["half", "full"]:
     """`"half"` for short controls (selects, numbers, dates, single relations), else `"full"`."""
     if isinstance(field, RelationField):
         return "full" if field.multiple else "half"

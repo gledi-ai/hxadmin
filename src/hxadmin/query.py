@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 
-from hxadmin.fields import Field, RelationField
+from hxadmin.fields import FormControl, RelationField
 from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
 from hxadmin.views import ModelView, SortDir
 
@@ -152,7 +152,7 @@ def list_statement(view: ModelView[Any], stmt: Select[Any], params: ListParams) 
 
 
 def with_relations(
-    stmt: Select[Any], model: type[Any], fields: Sequence[Field | RelationField]
+    stmt: Select[Any], model: type[Any], fields: Sequence[FormControl]
 ) -> Select[Any]:
     """`stmt` eager-loading every relation among `fields`."""
     return stmt.options(

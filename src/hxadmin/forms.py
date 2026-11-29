@@ -4,9 +4,9 @@ import decimal
 import enum
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Json, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Json, StringConstraints, ValidationError, create_model
 from pydantic import Field as PydField
 from sqlalchemy import BigInteger, Enum, Integer, Select, SmallInteger, String, inspect
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,7 @@ from sqlalchemy.types import TypeEngine
 from starlette.datastructures import FormData
 from starlette.requests import Request
 
-from hxadmin.fields import Field, FieldKind, RelationField
+from hxadmin.fields import ExtraField, Field, FieldKind, FormControl, RelationField
 from hxadmin.pk import fetch_by_pks, pk_string_for
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ _STRING_KINDS: frozenset[FieldKind] = frozenset({"str", "text"})
 _INT_RANGES: tuple[tuple[type[Integer], int], ...] = ((SmallInteger, 15), (BigInteger, 63))
 
 
-def _annotation(field: Field) -> Any:
+def _annotation(field: Field | ExtraField) -> Any:
     if field.kind == "enum":
         return cast(Any, Literal)[tuple(value for value, _ in field.choices)]
     return _TYPES[field.kind]
@@ -82,13 +82,28 @@ def _relation_definition(field: RelationField) -> tuple[Any, Any]:
     return str | None, None
 
 
-def build_schema(model: type[Any], fields: Sequence[Field | RelationField]) -> type[BaseModel]:
+def _extra_definition(field: ExtraField) -> tuple[Any, Any]:
+    if field.kind == "bool":
+        return (Literal[True], ...) if field.required else (bool, False)
+    annotation = _annotation(field)
+    if field.widget == "password" and field.kind in _STRING_KINDS:
+        annotation = Annotated[str, StringConstraints(strip_whitespace=False)]
+    if not field.required:
+        return annotation | None, None
+    if field.kind in _STRING_KINDS:
+        return annotation, PydField(min_length=1)
+    return annotation, ...
+
+
+def build_schema(model: type[Any], fields: Sequence[FormControl]) -> type[BaseModel]:
     """Build a pydantic model validating raw form values for the given fields."""
     columns = cast(Mapper[Any], inspect(model)).columns
     definitions: dict[str, Any] = {}
     for field in fields:
         if isinstance(field, RelationField):
             definitions[field.name] = _relation_definition(field)
+        elif isinstance(field, ExtraField):
+            definitions[field.name] = _extra_definition(field)
         elif not field.readonly:
             column = columns.get(field.name)
             definitions[field.name] = _column_definition(
@@ -102,7 +117,7 @@ def build_schema(model: type[Any], fields: Sequence[Field | RelationField]) -> t
 
 
 class FormError(Exception):
-    """Raise from `on_save` to reject a save with a message on `field` or the whole form."""
+    """Raise from a save hook to reject a save with a message on `field` or the whole form."""
 
     def __init__(self, message: str, *, field: str | None = None) -> None:
         super().__init__(message)
@@ -140,7 +155,7 @@ def _column_raw(field_: Field, value: str, *, created: bool) -> Any:
 
 
 def parse_form(
-    fields: Sequence[Field | RelationField], form: FormData, *, created: bool, prefix: str = ""
+    fields: Sequence[FormControl], form: FormData, *, created: bool, prefix: str = ""
 ) -> dict[str, Any]:
     """Turn submitted form data into raw values keyed by field name.
 
@@ -153,6 +168,11 @@ def parse_form(
         if isinstance(field_, RelationField):
             if field_.multiple:
                 raw[field_.name] = [v for v in form.getlist(name) if isinstance(v, str) and v != ""]
+            else:
+                raw[field_.name] = _single(form, name) or None
+        elif isinstance(field_, ExtraField):
+            if field_.kind == "bool":
+                raw[field_.name] = _single(form, name) == "on"
             else:
                 raw[field_.name] = _single(form, name) or None
         elif not field_.readonly:
@@ -241,7 +261,7 @@ async def apply(
     view: "ModelView[Any]",
     obj: Any,
     values: Mapping[str, Any],
-    fields: Sequence[Field | RelationField],
+    fields: Sequence[FormControl],
 ) -> None:
     """Write validated values onto `obj`, resolving relation pk strings through the target view."""
     columns = cast(Mapper[Any], inspect(view.model)).columns
@@ -254,7 +274,7 @@ async def apply(
                 setattr(
                     obj, field_.name, await resolve_relation(admin, request, session, field_, value)
                 )
-            elif not field_.readonly:
+            elif isinstance(field_, Field) and not field_.readonly:
                 setattr(obj, field_.name, _column_value(columns[field_.name].type, value))
 
 
@@ -277,19 +297,19 @@ def initial_values(
     admin: "HxAdmin",
     view: "ModelView[Any]",
     obj: Any | None,
-    fields: Sequence[Field | RelationField],
+    fields: Sequence[FormControl],
 ) -> dict[str, Any]:
     """Values to pre-fill a form: column defaults for create, object state for edit."""
     values: dict[str, Any] = {}
     for field_ in fields:
         if isinstance(field_, RelationField):
             values[field_.name] = [] if obj is None else _relation_initial(admin, field_, obj)
-        else:
+        elif isinstance(field_, Field):
             values[field_.name] = _column_initial(field_, obj)
     return values
 
 
-def form_relations(fields: Sequence[Field | RelationField]) -> list[str]:
+def form_relations(fields: Sequence[FormControl]) -> list[str]:
     return [f.name for f in fields if isinstance(f, RelationField)]
 
 
@@ -297,12 +317,14 @@ async def relabel(
     admin: "HxAdmin",
     request: Request,
     session: AsyncSession,
-    fields: Sequence[Field | RelationField],
+    fields: Sequence[FormControl],
     raw: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Re-resolve relation pk strings in re-submitted raw values to `(pk, label)` chips."""
+    """Prepare a failed submission for display, resolving relation labels and omitting passwords."""
     values = dict(raw)
     for field_ in fields:
+        if isinstance(field_, ExtraField) and field_.widget == "password":
+            values.pop(field_.name, None)
         if not isinstance(field_, RelationField):
             continue
         value = raw.get(field_.name)

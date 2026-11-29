@@ -1,6 +1,6 @@
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 
 import pytest
 from fastapi import FastAPI, status
@@ -10,7 +10,7 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
-from hxadmin import HxAdmin, ModelView
+from hxadmin import ExtraField, FormError, HxAdmin, ModelView
 from tests.conftest import Account, AppFactory, Group, Post, Tag, User, Vote, allow_all
 from tests.test_detail import seed
 
@@ -325,6 +325,73 @@ def test_on_save_hook_runs_before_commit(factory: AppFactory, make_client: MakeC
         response = client.post("/admin/post/new", data=POST_DATA, follow_redirects=False)
         detail = client.get(response.headers["location"]).text
     assert "hooked" in detail
+
+
+def test_form_only_fields_are_validated_and_passed_to_save(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    app = factory.app(seed=seed)
+    admin = HxAdmin(app, session=factory.get_session, auth=allow_all)
+
+    @admin.register
+    class PostView(ModelView[Post]):
+        model = Post
+        form_fields = (
+            "title",
+            "author",
+            ExtraField("copies", "int", required=True),
+            ExtraField("confirmation", "str", widget="password"),
+        )
+
+        async def on_save_form(
+            self,
+            request: Request,
+            session: AsyncSession,
+            obj: Post,
+            *,
+            created: bool,
+            extra: Mapping[str, object],
+        ) -> None:
+            if created and extra["confirmation"] != "  publish  ":
+                raise FormError("Incorrect confirmation.", field="confirmation")
+            copies = extra["copies"]
+            assert isinstance(copies, int)
+            obj.body = f"Copies: {copies + 1}"
+            assert not hasattr(obj, "confirmation")
+
+        async def on_save(
+            self, request: Request, session: AsyncSession, obj: Post, *, created: bool
+        ) -> None:
+            obj.title = obj.title.upper()
+
+    with make_client(app) as client:
+        form = client.get("/admin/post/new").text
+        assert 'type="number" name="copies"' in form
+        assert 'type="password" name="confirmation"' in form
+        data = {"title": "Example", "author": "1", "confirmation": "secret value"}
+        for copies, error in [("", "This field is required."), ("bad", "valid integer")]:
+            response = client.post("/admin/post/new", data={**data, "copies": copies})
+            assert response.status_code == 422
+            assert error in response.text
+            assert "secret value" not in response.text
+        rejected = client.post("/admin/post/new", data={**data, "copies": "2"})
+        assert rejected.status_code == 422
+        assert "Incorrect confirmation." in rejected.text
+        assert "secret value" not in rejected.text
+
+        saved = client.post(
+            "/admin/post/new", data={**data, "copies": "2", "confirmation": "  publish  "}
+        )
+        assert saved.url.path == "/admin/post/2"
+        assert "EXAMPLE" in saved.text
+        assert "Copies: 3" in saved.text
+
+        edit = client.post(
+            "/admin/post/2/edit", data={"title": "Edited", "author": "1", "copies": "4"}
+        )
+        assert edit.url.path == "/admin/post/2"
+        assert "EDITED" in edit.text
+        assert "Copies: 5" in edit.text
 
 
 def test_can_create_false_403(factory: AppFactory, make_client: MakeClient) -> None:

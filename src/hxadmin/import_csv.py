@@ -99,7 +99,7 @@ def _validate_row(
             csv_column_raw(field, cell, raw)
         elif cell:
             raw[field.name] = cell
-    values, errors = validate(view.create_schema, raw)
+    values, errors = validate(view.import_schema, raw)
     return CsvRow(line, cells, values, errors)
 
 
@@ -121,7 +121,7 @@ def parse_import(view: "ModelView[Any]", data: bytes) -> tuple[list[str], list[C
             )
         required = [
             name
-            for name, info in view.create_schema.model_fields.items()
+            for name, info in view.import_schema.model_fields.items()
             if info.is_required() and name not in columns
         ]
         if required:

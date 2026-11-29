@@ -70,6 +70,7 @@ After saving, the tab refreshes with the related list.
 | `get_query(request)` | Base `select()` for every list, detail, action and export; scope rows here |
 | `format_<column>(obj)` | Display override for one column, used in lists, detail and export |
 | `display(obj)` | Label of a row (default: `str(obj)` if the model defines `__str__`, otherwise the name and primary key, like `Task 3`) |
+| `on_save_form(request, session, obj, *, created, extra)` | Receives validated [form-only values](forms.md#form-only-fields) before `on_save` on interactive create and edit |
 | `on_save(request, session, obj, *, created)` | Runs before commit on create and edit; see [Forms](forms.md#saving) |
 | `on_delete(request, session, obj)` | Runs before delete |
 | `is_visible(request)` | Show the view in the sidebar, dashboard and command palette |

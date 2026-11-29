@@ -25,7 +25,7 @@ class UserView(ModelView[User]):
     )
 ```
 
-`form_fields` takes names or `Field(...)` overrides for `label`, `widget`, `required`, `help_text` and `readonly`, in the order the form shows them. `Field(...)` overrides apply to columns only; list relationships by name. A `Field`'s second argument, the kind, is required by its signature but replaced by the column's own kind, so it does not change the input; pass the column's kind (`"str"`, `"int"`, ...) for readability. Every name must be a column or relationship of the model: there are no form-only fields.
+`form_fields` lists the fields in display order. Refer to mapped columns and relationships by name. Use `Field(...)` to override a column's `label`, `widget`, `required`, `help_text` or `readonly`. Pass the column's kind (`"str"`, `"int"`, and so on) as the second argument. hxadmin derives the actual kind from the column. Use `ExtraField(...)` for an input that has no mapped attribute.
 
 To keep the derived fields and drop a few, use `form_exclude` instead:
 
@@ -36,13 +36,62 @@ class UserView(ModelView[User]):
     form_exclude = ("password_hash", "tasks")
 ```
 
-Without it, `password_hash` would be an ordinary text input that stores whatever is typed, unhashed. Set passwords somewhere that hashes them, such as a [row action](actions.md) or a [custom page](pages.md).
+Exclude `password_hash` from editable columns and use a [form-only password input](#form-only-fields) to set it through your application's password hashing function.
 
 `widget` changes the HTML input only: `widget="email"` gets the browser's email keyboard and its own check, but the server still accepts any string. Validate on the server in `on_save` (below) or with a database constraint.
 
 Strings arrive stripped of surrounding whitespace. A non-nullable column without a default is required. With a default, an empty input is left to the default on create (leaving `priority` empty on a new task gives it `3`); on edit it is reported as required, except on a text column, where it saves an empty string. `DateTime(timezone=True)` columns receive naive values from the datetime picker.
 
 Each field shows its label (with a red `*` when required), the input, the help text and then the error. The Cancel / Save footer sticks to the bottom of the viewport on long forms; the edit page title carries the row's `#pk`.
+
+## Form-only fields
+
+Put an `ExtraField` in `form_fields` at the position where it should appear. Give it a unique name and a kind such as `"str"`, `"int"` or `"bool"`. hxadmin validates and converts the value on the server, then passes it to `on_save_form` in the `extra` mapping. Use `FormError` for business rules and cross-field validation.
+
+This example uses the application's `hash_password` function to set a password on create and lets the admin leave it blank on edit.
+
+```python
+from collections.abc import Mapping
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+
+from hxadmin import ExtraField, FormError, ModelView
+from myapp.auth import hash_password
+from myapp.models import User
+
+
+@admin.register
+class UserView(ModelView[User]):
+    model = User
+    form_fields = (
+        "email",
+        ExtraField("password", "str", widget="password"),
+        ExtraField("confirm_password", "str", widget="password"),
+    )
+
+    async def on_save_form(
+        self,
+        request: Request,
+        session: AsyncSession,
+        obj: User,
+        *,
+        created: bool,
+        extra: Mapping[str, object],
+    ) -> None:
+        password = extra["password"]
+        confirmation = extra["confirm_password"]
+        if created and password is None:
+            raise FormError("Enter a password.", field="password")
+        if password != confirmation:
+            raise FormError("Passwords must match.", field="confirm_password")
+        if isinstance(password, str):
+            obj.password_hash = hash_password(password)
+```
+
+An empty optional field yields `None`. A checkbox yields `True` or `False`, and a required checkbox must be checked. Set `required=True` to require a field on both create and edit. An `"enum"` field takes `choices` as `(value, label)` pairs. Password inputs preserve surrounding whitespace and appear blank after a validation error.
+
+`on_save_form` runs after the mapped fields are applied and before the existing `on_save` hook. It also runs for inline rows and records created from a related tab, using the submitted values for that record. hxadmin writes mapped values to the object and leaves any use of `extra` to your hook. CSV import uses mapped fields and calls `on_save`. Put rules that must also apply during import in `on_save`.
 
 ## Editing related records inline
 

@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from hxadmin.actions import ACTION_ATTR, Action
 from hxadmin.export import ExportFormat, check_export_formats
-from hxadmin.fields import Field, RelationField, derive_fields
+from hxadmin.fields import ExtraField, Field, FormControl, RelationField, derive_fields
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.forms import build_schema
 from hxadmin.pk import pk_clauses_for, pk_string_for
@@ -43,7 +43,7 @@ class ModelView[T]:
     page_size: ClassVar[int] = 25
     page_size_options: ClassVar[tuple[int, ...]] = (5, 10, 25, 50, 100)
     can_view: ClassVar[bool] = True
-    form_fields: ClassVar[tuple[str | Field, ...]] = ()
+    form_fields: ClassVar[tuple[str | Field | ExtraField, ...]] = ()
     form_exclude: ClassVar[tuple[str, ...]] = ()
     form_inlines: ClassVar[tuple[str, ...]] = ()
     can_create: ClassVar[bool] = True
@@ -138,14 +138,19 @@ class ModelView[T]:
         self.edit_fields = tuple(
             f
             for f in self.writable_fields
-            if not (
-                f.primary_key
-                if isinstance(f, Field)
-                else f.fk_columns and pk_names.issuperset(f.fk_columns)
+            if not (isinstance(f, Field) and f.primary_key)
+            and not (
+                isinstance(f, RelationField) and f.fk_columns and pk_names.issuperset(f.fk_columns)
             )
         )
         self.create_schema: type[BaseModel] = build_schema(self.model, self.writable_fields)
-        self.import_fields = self._resolve_import_fields()
+        mapped_fields = tuple(f for f in self.writable_fields if not isinstance(f, ExtraField))
+        self.import_schema = (
+            build_schema(self.model, mapped_fields)
+            if self.import_columns and len(mapped_fields) != len(self.writable_fields)
+            else self.create_schema
+        )
+        self.import_fields = self._resolve_import_fields(mapped_fields)
         self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
         self.actions, self._action_attrs = self._collect_actions()
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
@@ -174,9 +179,14 @@ class ModelView[T]:
         except KeyError as exc:
             raise ValueError(f"{type(self).__name__}: unknown field {exc.args[0]!r}") from None
 
-    def _resolve_form_fields(self) -> tuple[Field | RelationField, ...]:
+    def _resolve_form_fields(self) -> tuple[FormControl, ...]:
         if self.form_fields:
             resolved = [self._resolve_form_field(item) for item in self.form_fields]
+            extra_names = [f.name for f in resolved if isinstance(f, ExtraField)]
+            if len(extra_names) != len(set(extra_names)):
+                raise ValueError(
+                    f"{type(self).__name__}: form_fields contains duplicate extra fields"
+                )
         else:
             fk_columns = {
                 name
@@ -197,12 +207,14 @@ class ModelView[T]:
         excluded = {*self.form_exclude, *self.form_inlines}
         return tuple(f for f in resolved if f.name not in excluded)
 
-    def _resolve_import_fields(self) -> tuple[Field | RelationField, ...]:
+    def _resolve_import_fields(
+        self, mapped_fields: Sequence[Field | RelationField]
+    ) -> tuple[Field | RelationField, ...]:
         if not self.import_columns:
             return ()
         owner = type(self).__name__
-        schema_fields = self.create_schema.model_fields
-        fields = {field.name: field for field in self.writable_fields}
+        schema_fields = self.import_schema.model_fields
+        fields = {field.name: field for field in mapped_fields}
         if len(set(self.import_columns)) != len(self.import_columns):
             raise ValueError(f"{owner}: import_columns contains duplicate fields")
         for name in self.import_columns:
@@ -220,7 +232,20 @@ class ModelView[T]:
                 raise ValueError(f"{owner}: import_columns must include {name!r}")
         return tuple(fields[name] for name in self.import_columns)
 
-    def _resolve_form_field(self, item: str | Field) -> Field | RelationField:
+    def _resolve_form_field(self, item: str | Field | ExtraField) -> FormControl:
+        if isinstance(item, ExtraField):
+            owner = type(self).__name__
+            name = item.name
+            # Relationship pickers submit their search text as `q`.
+            if not name.isidentifier() or name.startswith("_") or name == "q":
+                raise ValueError(f"{owner}: invalid extra field name {name!r}")
+            if name in self.fields or hasattr(BaseModel, name):
+                raise ValueError(f"{owner}: extra field name {name!r} is already in use")
+            if item.kind == "other" or (item.kind == "enum" and not item.choices):
+                raise ValueError(
+                    f"{owner}: extra field {name!r} requires a supported kind and choices for enums"
+                )
+            return item
         name = item if isinstance(item, str) else item.name
         derived = self._resolve((name,))[0]
         if isinstance(derived, Field) and derived.kind == "other":
@@ -292,6 +317,18 @@ class ModelView[T]:
     async def on_save(
         self, request: Request, session: AsyncSession, obj: T, *, created: bool
     ) -> None:
+        return None
+
+    async def on_save_form(
+        self,
+        request: Request,
+        session: AsyncSession,
+        obj: T,
+        *,
+        created: bool,
+        extra: Mapping[str, object],
+    ) -> None:
+        """Handle validated form-only values before `on_save` in interactive forms."""
         return None
 
     async def on_delete(self, request: Request, session: AsyncSession, obj: T) -> None:

@@ -8,7 +8,7 @@ from sqlalchemy import Select, Table
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
-from hxadmin import FormError, HxAdmin, ModelOperation, ModelView, define_audit_table
+from hxadmin import ExtraField, FormError, HxAdmin, ModelOperation, ModelView, define_audit_table
 from tests.conftest import AppFactory, Base, Post, User
 from tests.test_detail import seed
 
@@ -46,6 +46,13 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
     @admin.register
     class PostView(ModelView[Post]):
         model = Post
+        form_fields = (
+            "title",
+            "author",
+            "status",
+            "body",
+            ExtraField("reason", "str", required=True),
+        )
         import_columns = ("title", "author", "status", "body")
         audit_fields = ("title", "author_id")
 

@@ -47,7 +47,7 @@ Changelog = "https://github.com/gledi-ai/hxadmin/blob/main/CHANGELOG.md"
 xlsx = ["XlsxWriter>=3.2,<4"]
 
 [dependency-groups]
-lint = ["pyrefly~=1.4.0", "ruff~=0.17.0", "zizmor~=1.30"]
+lint = ["pyrefly~=1.5.0", "ruff~=0.17.0", "zizmor~=1.30"]
 test = [
   "aiosqlite~=0.22",
   "httpx2~=2.12",

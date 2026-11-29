@@ -14,7 +14,7 @@ from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from hxadmin.fields import Field, RelationField
+from hxadmin.fields import FormControl, RelationField
 from hxadmin.forms import FormErrors, build_schema, initial_values, parse_form, validate
 from hxadmin.query import with_relations
 
@@ -27,8 +27,8 @@ _ROW_MARKER = re.compile(r"_hx_inline\.[0-9]+\.[0-9a-f]{32}")
 
 
 def related_form_fields(
-    fields: Sequence[Field | RelationField], relationship: RelationshipProperty[Any]
-) -> tuple[Field | RelationField, ...]:
+    fields: Sequence[FormControl], relationship: RelationshipProperty[Any]
+) -> tuple[FormControl, ...]:
     bound_keys = {
         relationship.mapper.get_property_by_column(child).key
         for _, child in relationship.synchronize_pairs
@@ -45,7 +45,7 @@ def related_form_fields(
 @dataclass(slots=True)
 class InlineRow:
     marker: str
-    fields: tuple[Field | RelationField, ...]
+    fields: tuple[FormControl, ...]
     values: dict[str, Any]
     obj: Any = None
     pk: str | None = None

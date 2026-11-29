@@ -215,9 +215,7 @@ def test_action_exception_rolls_back_and_toasts_error(
     assert hx.headers["HX-Reswap"] == "none"
     assert toast_of(hx) == {"target": "body", "message": "Explode failed.", "level": "error"}
     assert "boom" not in hx.text
-    assert any(
-        r.exc_info is not None and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records
-    )
+    assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
     assert native.status_code == status.HTTP_303_SEE_OTHER
     assert native.headers["location"] == "/admin/user/1"
     assert active

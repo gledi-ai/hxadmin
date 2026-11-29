@@ -1,6 +1,6 @@
 import logging
 from base64 import b64encode
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, cast
@@ -20,7 +20,7 @@ from starlette.responses import HTMLResponse, Response
 from hxadmin.actions import Action, ActionResult
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
-from hxadmin.fields import Field, RelationField
+from hxadmin.fields import ExtraField, Field, FormControl, RelationField
 from hxadmin.filters import relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
@@ -430,7 +430,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         view: ModelView[Any],
         obj: Any | None,
-        fields: Sequence[Field | RelationField],
+        fields: Sequence[FormControl],
         values: dict[str, Any],
         errors: FormErrors,
         *,
@@ -478,7 +478,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         )
 
     def _save_errors(
-        exc: IntegrityError | DataError | FormError, fields: Sequence[Field | RelationField]
+        exc: IntegrityError | DataError | FormError, fields: Sequence[FormControl]
     ) -> FormErrors:
         if isinstance(exc, IntegrityError):
             logger.warning("Save rejected by a database constraint: %s", exc.orig)
@@ -519,6 +519,22 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return admin.url(request, f"/{view.identity}/{pk}")
         return _list_return_url(request, admin.url(request, f"/{view.identity}/"))
 
+    async def _run_save_hooks(
+        request: Request,
+        session: AsyncSession,
+        view: ModelView[Any],
+        obj: Any,
+        fields: Sequence[FormControl],
+        values: Mapping[str, object],
+        *,
+        created: bool,
+    ) -> None:
+        extra = {
+            field.name: values[field.name] for field in fields if isinstance(field, ExtraField)
+        }
+        await view.on_save_form(request, session, obj, created=created, extra=extra)
+        await view.on_save(request, session, obj, created=created)
+
     async def _save_inline(
         request: Request, session: AsyncSession, parent: Any, change: InlineChange
     ) -> None:
@@ -539,7 +555,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if created:
             session.add(obj)
             await session.run_sync(lambda _: _bind_parent(obj, parent, group.relationship))
-        await view.on_save(request, session, obj, created=created)
+        await _run_save_hooks(
+            request, session, view, obj, row.fields, change.values, created=created
+        )
         await session.flush()
         pk = view.pk_of(obj)
         await _require_related(
@@ -556,7 +574,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         session: AsyncSession,
         view: ModelView[Any],
         obj: Any,
-        fields: Sequence[Field | RelationField],
+        fields: Sequence[FormControl],
         schema: type[BaseModel],
         *,
         created: bool,
@@ -593,7 +611,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if not errors and not inline_errors:
             if created:
                 session.add(obj)
-            current_change = None
+            current_change: InlineChange | None = None
             try:
                 if related_create is not None:
                     await session.run_sync(
@@ -604,10 +622,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 with (
                     guard_commit(session, operation="an inline save") if changes else nullcontext()
                 ):
-                    await view.on_save(request, session, obj, created=created)
+                    await _run_save_hooks(
+                        request, session, view, obj, fields, values, created=created
+                    )
                     await session.flush()
-                    for current_change in changes:
-                        await _save_inline(request, session, obj, current_change)
+                    for change in changes:
+                        current_change = change
+                        await _save_inline(request, session, obj, change)
                 current_change = None
                 pk = view.pk_of(obj)
                 listing = None

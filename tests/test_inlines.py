@@ -1,5 +1,5 @@
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import pytest
 from fastapi import FastAPI
@@ -8,7 +8,7 @@ from sqlalchemy import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
-from hxadmin import FormError, HxAdmin, ModelOperation, ModelView, define_audit_table
+from hxadmin import ExtraField, FormError, HxAdmin, ModelOperation, ModelView, define_audit_table
 from tests.conftest import AppFactory, Base, Post, User, allow_all
 from tests.html import tag
 
@@ -52,7 +52,15 @@ def inline_app(factory: AppFactory) -> Iterator[FastAPI]:
     @admin.register
     class PostView(ModelView[Post]):
         model = Post
-        form_fields = ("title", "score", "published_at", "tags", "author_id", "author")
+        form_fields = (
+            "title",
+            "score",
+            "published_at",
+            "tags",
+            "author_id",
+            "author",
+            ExtraField("note", "str"),
+        )
         audit_fields = ("title", "author_id")
 
         def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
@@ -60,6 +68,19 @@ def inline_app(factory: AppFactory) -> Iterator[FastAPI]:
 
         def get_query(self, request: Request) -> Select[Post]:
             return super().get_query(request).where(Post.title != "Hidden post")
+
+        async def on_save_form(
+            self,
+            request: Request,
+            session: AsyncSession,
+            obj: Post,
+            *,
+            created: bool,
+            extra: Mapping[str, object],
+        ) -> None:
+            note = extra["note"]
+            if isinstance(note, str):
+                obj.body = note
 
         async def on_save(
             self, request: Request, session: AsyncSession, obj: Post, *, created: bool
@@ -99,6 +120,7 @@ def test_inline_create_and_edit_share_the_parent_save(inline_app: FastAPI) -> No
         assert f'name="{a}.author_id"' not in first
         assert f'name="{a}.author"' not in first
         assert f'name="{a}.published_at"' in first
+        assert f'name="{a}.note"' in first
         assert f'id="f-{a}.tags"' in first
 
         response = client.post(
@@ -108,13 +130,16 @@ def test_inline_create_and_edit_share_the_parent_save(inline_app: FastAPI) -> No
                 "email": "new@example.com",
                 a: "new",
                 f"{a}.title": "First",
+                f"{a}.note": "The first post note",
                 f"{a}.author_id": "2",
                 b: "new",
                 f"{b}.title": "Second",
             },
         )
         assert response.headers["HX-Redirect"] == "/admin/user/3"
-        assert "First by new@example.com" in client.get("/admin/post/4").text
+        first_detail = client.get("/admin/post/4").text
+        assert "First by new@example.com" in first_detail
+        assert "The first post note" in first_detail
         assert "Second by new@example.com" in client.get("/admin/post/5").text
         assert "First by new@example.com" in client.get("/admin/post/_history/4").text
 
