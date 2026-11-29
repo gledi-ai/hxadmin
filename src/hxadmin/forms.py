@@ -15,7 +15,7 @@ from sqlalchemy.types import TypeEngine
 from starlette.datastructures import FormData
 from starlette.requests import Request
 
-from hxadmin.fields import ExtraField, Field, FieldKind, FormControl, RelationField
+from hxadmin.fields import ExtraField, Field, FieldKind, FileField, FormControl, RelationField
 from hxadmin.pk import fetch_by_pks, pk_string_for
 
 if TYPE_CHECKING:
@@ -104,7 +104,7 @@ def build_schema(model: type[Any], fields: Sequence[FormControl]) -> type[BaseMo
             definitions[field.name] = _relation_definition(field)
         elif isinstance(field, ExtraField):
             definitions[field.name] = _extra_definition(field)
-        elif not field.readonly:
+        elif isinstance(field, Field) and not field.readonly:
             column = columns.get(field.name)
             definitions[field.name] = _column_definition(
                 field, column.type if column is not None else None
@@ -175,7 +175,7 @@ def parse_form(
                 raw[field_.name] = _single(form, name) == "on"
             else:
                 raw[field_.name] = _single(form, name) or None
-        elif not field_.readonly:
+        elif isinstance(field_, Field) and not field_.readonly:
             if field_.kind == "bool":
                 raw[field_.name] = "on" if name in form else False
                 continue
@@ -306,6 +306,8 @@ def initial_values(
             values[field_.name] = [] if obj is None else _relation_initial(admin, field_, obj)
         elif isinstance(field_, Field):
             values[field_.name] = _column_initial(field_, obj)
+        elif isinstance(field_, FileField) and obj is not None:
+            values[field_.name] = getattr(obj, field_.name)
     return values
 
 

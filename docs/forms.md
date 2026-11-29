@@ -44,6 +44,34 @@ Strings arrive stripped of surrounding whitespace. A non-nullable column without
 
 Each field shows its label (with a red `*` when required), the input, the help text and then the error. The Cancel / Save footer sticks to the bottom of the viewport on long forms; the edit page title carries the row's `#pk`.
 
+## File and image fields
+
+Add a `FileField` or `ImageField` to `form_fields` to let staff upload one attachment per field. Use a non-primary-key string or text column to hold the storage key. For local storage, use a private directory and a column that can hold at least 133 characters. A nullable column lets staff remove the attachment. A non-nullable column without a default requires a file on create.
+
+```python
+from hxadmin import FileField, ImageField, LocalFileStorage, ModelView
+
+storage = LocalFileStorage("/var/lib/myapp/attachments")
+
+
+@admin.register
+class ProductView(ModelView[Product]):
+    model = Product
+    form_fields = (
+        "name",
+        ImageField("photo_key", storage, label="Photo", allowed_extensions=("jpg", "png")),
+        FileField("manual_key", storage, label="Manual", allowed_extensions=("pdf",)),
+    )
+```
+
+Install `hxadmin[images]` to use `ImageField`. It checks that the upload is an AVIF, BMP, GIF, JPEG, PNG, TIFF, or WebP image and limits it to 25 million pixels. Both fields default to 5 MiB per file. Set `max_size` in bytes to change the field limit. The total multipart request limit is 64 MiB. Extension checks are case-insensitive and apply to the filename. For content-specific checks, pass a synchronous `validator(filename, content)` that raises `ValueError` with the message to display.
+
+The edit form links to the current file for users with edit permission and access to the record. Leaving the file picker empty keeps the existing file. Choose a new file to replace it or use **Remove existing file** to clear a nullable field. The same controls work in inline forms. If validation fails, select the upload again before resubmitting.
+
+hxadmin discards new uploads after a failed save and deletes replaced or cleared files after the database commit. Give each field and record its own storage key. The application owns cleanup for record deletion, cascades, and changes made outside these forms. Optional file fields can coexist with CSV import. Leave their keys out of `import_columns` so imported rows use the column default or `NULL`.
+
+For another backend, implement the async `FileStorage` protocol. `save(filename, content)` returns a fresh key, `read(key)` returns bytes and raises `FileNotFoundError` for missing objects, and `delete(key)` is idempotent. Put a filename in the final segment of the key if you want the edit and download controls to display it. A failed `save` must clean up any partial object.
+
 ## Form-only fields
 
 Put an `ExtraField` in `form_fields` at the position where it should appear. Give it a unique name and a kind such as `"str"`, `"int"` or `"bool"`. hxadmin validates and converts the value on the server, then passes it to `on_save_form` in the `extra` mapping. Use `FormError` for business rules and cross-field validation.

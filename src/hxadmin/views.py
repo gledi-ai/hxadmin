@@ -10,7 +10,15 @@ from starlette.requests import Request
 
 from hxadmin.actions import ACTION_ATTR, Action
 from hxadmin.export import ExportFormat, check_export_formats
-from hxadmin.fields import ExtraField, Field, FormControl, RelationField, derive_fields
+from hxadmin.fields import (
+    ExtraField,
+    Field,
+    FileField,
+    FormControl,
+    ImageField,
+    RelationField,
+    derive_fields,
+)
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.forms import build_schema
 from hxadmin.pk import pk_clauses_for, pk_string_for
@@ -43,7 +51,7 @@ class ModelView[T]:
     page_size: ClassVar[int] = 25
     page_size_options: ClassVar[tuple[int, ...]] = (5, 10, 25, 50, 100)
     can_view: ClassVar[bool] = True
-    form_fields: ClassVar[tuple[str | Field | ExtraField, ...]] = ()
+    form_fields: ClassVar[tuple[str | Field | ExtraField | FileField, ...]] = ()
     form_exclude: ClassVar[tuple[str, ...]] = ()
     form_inlines: ClassVar[tuple[str, ...]] = ()
     can_create: ClassVar[bool] = True
@@ -144,7 +152,9 @@ class ModelView[T]:
             )
         )
         self.create_schema: type[BaseModel] = build_schema(self.model, self.writable_fields)
-        mapped_fields = tuple(f for f in self.writable_fields if not isinstance(f, ExtraField))
+        mapped_fields = tuple(
+            f for f in self.writable_fields if isinstance(f, (Field, RelationField))
+        )
         self.import_schema = (
             build_schema(self.model, mapped_fields)
             if self.import_columns and len(mapped_fields) != len(self.writable_fields)
@@ -187,6 +197,9 @@ class ModelView[T]:
                 raise ValueError(
                     f"{type(self).__name__}: form_fields contains duplicate extra fields"
                 )
+            for upload in (f for f in resolved if isinstance(f, FileField)):
+                if sum(f.name == upload.name for f in resolved) != 1:
+                    raise ValueError(f"{type(self).__name__}: duplicate file field {upload.name!r}")
         else:
             fk_columns = {
                 name
@@ -213,6 +226,10 @@ class ModelView[T]:
         if not self.import_columns:
             return ()
         owner = type(self).__name__
+        if any(isinstance(f, FileField) and f.required for f in self.writable_fields):
+            raise ValueError(
+                f"{owner}: CSV import cannot create records with a required file field"
+            )
         schema_fields = self.import_schema.model_fields
         fields = {field.name: field for field in mapped_fields}
         if len(set(self.import_columns)) != len(self.import_columns):
@@ -232,7 +249,7 @@ class ModelView[T]:
                 raise ValueError(f"{owner}: import_columns must include {name!r}")
         return tuple(fields[name] for name in self.import_columns)
 
-    def _resolve_form_field(self, item: str | Field | ExtraField) -> FormControl:
+    def _resolve_form_field(self, item: str | Field | ExtraField | FileField) -> FormControl:
         if isinstance(item, ExtraField):
             owner = type(self).__name__
             name = item.name
@@ -248,6 +265,20 @@ class ModelView[T]:
             return item
         name = item if isinstance(item, str) else item.name
         derived = self._resolve((name,))[0]
+        if isinstance(item, FileField):
+            owner = type(self).__name__
+            if (
+                not isinstance(derived, Field)
+                or derived.kind not in ("str", "text")
+                or derived.primary_key
+            ):
+                raise ValueError(f"{owner}: file field {name!r} must use a non-PK string column")
+            if isinstance(item, ImageField):
+                try:
+                    import PIL.Image  # noqa: F401
+                except ImportError as exc:
+                    raise RuntimeError("ImageField requires the hxadmin[images] extra") from exc
+            return replace(item, required=bool(derived.required), nullable=derived.nullable)
         if isinstance(derived, Field) and derived.kind == "other":
             raise ValueError(f"{type(self).__name__}: forms cannot edit the type of {name!r}")
         if isinstance(item, str):

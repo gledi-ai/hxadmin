@@ -4,8 +4,9 @@ from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, cast
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, inspect, select
@@ -20,7 +21,7 @@ from starlette.responses import HTMLResponse, Response
 from hxadmin.actions import Action, ActionResult
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
-from hxadmin.fields import ExtraField, Field, FormControl, RelationField
+from hxadmin.fields import ExtraField, Field, FileField, FormControl, RelationField
 from hxadmin.filters import relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
@@ -63,6 +64,7 @@ from hxadmin.query import (
     with_relations,
 )
 from hxadmin.toasts import Toast, hx_trigger
+from hxadmin.uploads import FileChanges, file_name, read_model_form
 from hxadmin.users import refresh_user
 from hxadmin.views import ModelView
 
@@ -440,6 +442,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         status_code: int = status.HTTP_200_OK,
     ) -> HTMLResponse:
         list_url = admin.url(request, f"/{view.identity}/")
+        pk = None if created else view.pk_of(obj)
         if related_create is not None:
             action_url = f"{related_create.list_url}/new"
             cancel_url = related_create.parent_url
@@ -447,7 +450,6 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             action_url = admin.url(request, f"/{view.identity}/new")
             cancel_url = list_url
         else:
-            pk = view.pk_of(obj)
             action_url = admin.url(request, f"/{view.identity}/{pk}/edit")
             cancel_url = (
                 admin.url(request, f"/{view.identity}/{pk}")
@@ -462,11 +464,18 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "obj": obj,
                 "fields": fields,
                 "values": values,
+                "file_record_pk": pk,
                 "errors": errors,
                 "action_url": action_url,
                 "cancel_url": cancel_url,
                 "created": created,
                 "inlines": inlines,
+                "has_uploads": any(isinstance(field, FileField) for field in fields)
+                or any(
+                    isinstance(field, FileField)
+                    for group in inlines
+                    for field in group.view.writable_fields
+                ),
                 "related_create": related_create is not None,
                 "inline_related_url": (
                     related_create.list_url
@@ -536,7 +545,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         await view.on_save(request, session, obj, created=created)
 
     async def _save_inline(
-        request: Request, session: AsyncSession, parent: Any, change: InlineChange
+        request: Request,
+        session: AsyncSession,
+        parent: Any,
+        change: InlineChange,
+        form: FormData,
+        files: FileChanges,
     ) -> None:
         group, row = change.group, change.row
         view = group.view
@@ -555,6 +569,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if created:
             session.add(obj)
             await session.run_sync(lambda _: _bind_parent(obj, parent, group.relationship))
+        await files.apply(session, obj, row.fields, form, created=created, prefix=f"{row.marker}.")
         await _run_save_hooks(
             request, session, view, obj, row.fields, change.values, created=created
         )
@@ -580,7 +595,31 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         created: bool,
         related_create: _RelatedCreate | None = None,
     ) -> Response:
-        form = await request.form()
+        async with read_model_form(request) as form:
+            return await _save_form(
+                request,
+                session,
+                view,
+                obj,
+                fields,
+                schema,
+                form,
+                created=created,
+                related_create=related_create,
+            )
+
+    async def _save_form(
+        request: Request,
+        session: AsyncSession,
+        view: ModelView[Any],
+        obj: Any,
+        fields: Sequence[FormControl],
+        schema: type[BaseModel],
+        form: FormData,
+        *,
+        created: bool,
+        related_create: _RelatedCreate | None,
+    ) -> Response:
         inlines = []
         if related_create is None:
             inlines = (
@@ -601,18 +640,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 )
                 if not created:
                     before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-            try:
-                await apply(admin, request, session, view, obj, values, fields)
-            except LookupError as exc:
-                if not created:
-                    await _rollback(request, session)
-                    await session.refresh(obj)
-                errors = FormErrors({str(exc): "Unknown selection."})
-        if not errors and not inline_errors:
-            if created:
-                session.add(obj)
+            files = FileChanges()
+            committed = False
             current_change: InlineChange | None = None
             try:
+                try:
+                    await apply(admin, request, session, view, obj, values, fields)
+                except LookupError as exc:
+                    raise FormError("Unknown selection.", field=str(exc)) from exc
+                await files.apply(session, obj, fields, form, created=created)
+                if created:
+                    session.add(obj)
                 if related_create is not None:
                     await session.run_sync(
                         lambda _: _bind_parent(
@@ -620,7 +658,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                         )
                     )
                 with (
-                    guard_commit(session, operation="an inline save") if changes else nullcontext()
+                    guard_commit(session, operation="an inline save" if changes else "a file save")
+                    if changes or files.pending
+                    else nullcontext()
                 ):
                     await _run_save_hooks(
                         request, session, view, obj, fields, values, created=created
@@ -628,7 +668,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     await session.flush()
                     for change in changes:
                         current_change = change
-                        await _save_inline(request, session, obj, change)
+                        await _save_inline(request, session, obj, change, form, files)
                 current_change = None
                 pk = view.pk_of(obj)
                 listing = None
@@ -653,7 +693,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     if related_create is not None
                     else _after_save(request, view, pk, form.get("_then"))
                 )
-                await session.commit()
+                with CancelScope(shield=True):
+                    await session.commit()
+                    committed = True
             except (IntegrityError, DataError, FormError) as exc:
                 await _rollback(request, session)
                 if not created:
@@ -671,7 +713,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     listing.headers["HX-Trigger"] = hx_trigger(done)
                     return listing
                 return admin.redirect(request, url, toast=done)
+            finally:
+                await files.cleanup(committed=committed)
         shown = await relabel(admin, request, session, fields, raw)
+        if not created:
+            for field in fields:
+                if isinstance(field, FileField):
+                    shown[field.name] = await session.run_sync(
+                        lambda _, name=field.name: getattr(obj, name)
+                    )
         for change in changes:
             row = change.row
             row.values.update(await relabel(admin, request, session, row.fields, change.raw))
@@ -1144,6 +1194,41 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         inlines = await load_inlines(admin, request, session, view, obj)
         return _render_form(
             request, view, obj, fields, values, FormErrors(), created=False, inlines=inlines
+        )
+
+    @router.get("/{identity}/{pk}/_file/{name}", name="download_file")
+    async def download_file(
+        request: Request,
+        identity: str,
+        pk: str,
+        name: str,
+        session: Annotated[AsyncSession, Depends(admin.current_session)],
+    ) -> Response:
+        view = _view(admin, request, identity)
+        if not view.allows_operation(request, "edit"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        field = next(
+            (f for f in view.edit_fields if isinstance(f, FileField) and f.name == name), None
+        )
+        if field is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        obj = await _object(request, session, view, pk)
+        key = await session.run_sync(lambda _: getattr(obj, field.name))
+        if not key:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        try:
+            content = await field.storage.read(key)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from exc
+        filename = quote(file_name(key), safe="")
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @router.post("/{identity}/{pk}/edit")

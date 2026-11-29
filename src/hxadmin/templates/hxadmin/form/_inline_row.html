@@ -5,6 +5,8 @@
 {% set field_prefix = row.marker ~ '.' %}
 {% set fields_id = 'fields-' ~ row.marker %}
 {% set is_new = row.pk is none %}
+{% set file_record_pk = row.pk %}
+{% set created = is_new %}
 <div x-data="{ editing: {{ row.active|tojson }} }" class="border-t border-border"
      {% if focus_new|default(false) %}x-init="$nextTick(() => $refs.fields.querySelector('input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)')?.focus())"{% endif %}>
   {% if is_new %}

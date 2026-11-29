@@ -7,7 +7,17 @@
 {% set control = 'h-9 ' ~ control_base %}
 <div>
   <label for="{{ control_id }}" class="block text-sm font-medium">{{ field.label }}{% if field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</label>
-  {% if widget == 'checkbox' %}
+  {% if widget == 'file' %}
+  {% if value and file_record_pk is not none %}
+  <div class="mt-1 flex flex-wrap items-center gap-2 text-sm">
+    <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_file/' ~ field.name) }}" class="break-all text-accent hover:underline">{{ value.rsplit('/', 1)[-1] }}</a>
+    {% if field.nullable %}
+    <label class="flex items-center gap-1"><input type="checkbox" name="{{ field_prefix|default('') }}_hx_remove.{{ field.name }}"> Remove existing file</label>
+    {% endif %}
+  </div>
+  {% endif %}
+  <input id="{{ control_id }}" type="file" name="{{ control_name }}" class="{{ control_base }} py-2" {% if field.accept %}accept="{{ field.accept }}"{% endif %} {% if created and field.required %}required{% endif %} {% if error %}aria-invalid="true"{% endif %}>
+  {% elif widget == 'checkbox' %}
   <input id="{{ control_id }}" type="checkbox" name="{{ control_name }}" value="on" {{ 'checked' if value }} {% if error %}aria-invalid="true"{% endif %} {{ 'disabled' if field.readonly }} class="mt-1 size-4 rounded-sm border-input">
   {% elif widget in ('textarea', 'json') %}
   <textarea id="{{ control_id }}" name="{{ control_name }}" rows="{{ 6 if widget == 'json' else 4 }}" {% if error %}aria-invalid="true"{% endif %} {{ 'readonly' if field.readonly }} class="py-2 {{ control_base }}{{ ' font-mono' if widget == 'json' }}">{{ value|json_pretty if widget == 'json' and value is not none and value is not string else value if value is not none else '' }}</textarea>

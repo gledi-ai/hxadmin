@@ -1,7 +1,7 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% set inline_groups = inlines|default([]) %}
 {% if inline_related_url %}<h2 class="mb-4 text-xl font-semibold">New {{ view.name|lower }}</h2>{% endif %}
-<form method="post" action="{{ action_url }}" hx-post="{{ action_url }}" hx-target="closest {{ '.hx-list' if inline_related_url else '.hx-form' }}">
+<form method="post" action="{{ action_url }}" hx-post="{{ action_url }}" hx-target="closest {{ '.hx-list' if inline_related_url else '.hx-form' }}"{% if has_uploads %} enctype="multipart/form-data" hx-encoding="multipart/form-data"{% endif %}>
   <div class="max-w-[720px]">
     {% if errors.form %}{{ m.alert(errors.form, 'danger', class='mb-4') }}{% endif %}
     <div class="grid grid-cols-1 gap-4 rounded-lg border border-border bg-surface p-4 sm:grid-cols-2">

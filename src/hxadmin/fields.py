@@ -1,4 +1,5 @@
 import enum
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
@@ -21,6 +22,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapper, RelationshipDirection
 from sqlalchemy.sql.schema import ScalarElementColumnDefault
 from sqlalchemy.types import TypeEngine
+
+from hxadmin.storage import FileStorage
 
 type FieldKind = Literal[
     "str",
@@ -115,7 +118,41 @@ class RelationField:
     help_text: str | None = None
 
 
-type FormControl = Field | RelationField | ExtraField
+@dataclass(frozen=True, slots=True)
+class FileField:
+    """Upload one file and store its key in a mapped string column."""
+
+    name: str
+    storage: FileStorage
+    label: str = ""
+    help_text: str | None = None
+    max_size: int = 5 * 1024 * 1024
+    allowed_extensions: tuple[str, ...] = ()
+    validator: Callable[[str, bytes], None] | None = None
+    required: bool = False
+    nullable: bool = True
+
+    def __post_init__(self) -> None:
+        if self.max_size <= 0:
+            raise ValueError("FileField max_size must be positive")
+        if self.label == "":
+            object.__setattr__(self, "label", label_for(self.name))
+
+    @property
+    def accept(self) -> str:
+        return ",".join(f".{ext.lower().lstrip('.')}" for ext in self.allowed_extensions)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageField(FileField):
+    """A file field that verifies the uploaded content is a raster image."""
+
+    @property
+    def accept(self) -> str:
+        return super(ImageField, self).accept or "image/*"
+
+
+type FormControl = Field | RelationField | ExtraField | FileField
 
 
 _KINDS: tuple[tuple[type[TypeEngine[Any]], FieldKind], ...] = (
@@ -166,10 +203,12 @@ _HALF_WIDGETS: frozenset[str] = frozenset(
 )
 
 
-def field_widget(field: FormControl) -> Widget | Literal["relation"]:
+def field_widget(field: FormControl) -> Widget | Literal["relation", "file"]:
     """The widget a form renders for `field`: its override, else the default for its kind."""
     if isinstance(field, RelationField):
         return "relation"
+    if isinstance(field, FileField):
+        return "file"
     return field.widget or default_widget(field.kind)
 
 
