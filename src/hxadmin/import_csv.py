@@ -1,16 +1,31 @@
 import csv
+import enum
 import io
+import json
 from base64 import b64decode
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel
+from sqlalchemy import inspect
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
-from hxadmin.fields import Field
-from hxadmin.forms import FormErrors, csv_column_raw, validate
+from hxadmin.fields import Field, RelationField
+from hxadmin.forms import (
+    FormError,
+    FormErrors,
+    build_schema,
+    column_value,
+    csv_column_raw,
+    validate,
+)
+from hxadmin.pk import pk_string_for
+from hxadmin.query import with_relations
 
 if TYPE_CHECKING:
     from hxadmin.views import ModelView
@@ -31,6 +46,7 @@ class CsvRow:
     cells: list[str]
     values: dict[str, Any]
     errors: FormErrors
+    current: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
 def template_bytes(columns: Sequence[str]) -> bytes:
@@ -85,25 +101,33 @@ async def import_payload(request: Request, *, confirm: bool) -> bytes:
 
 
 def _validate_row(
-    view: "ModelView[Any]", columns: list[str], cells: list[str], line: int
+    columns: list[str],
+    cells: list[str],
+    line: int,
+    fields: Sequence[Field | RelationField],
+    schema: type[BaseModel],
+    *,
+    update: bool,
 ) -> CsvRow:
     if len(cells) != len(columns):
         return CsvRow(line, cells, {}, FormErrors(form=f"Expected {len(columns)} columns."))
     raw: dict[str, Any] = {}
     by_name = dict(zip(columns, cells, strict=True))
-    for field in view.import_fields:
+    for field in fields:
         if field.name not in by_name:
             continue
         cell = by_name[field.name]
         if isinstance(field, Field):
-            csv_column_raw(field, cell, raw)
-        elif cell:
-            raw[field.name] = cell
-    values, errors = validate(view.import_schema, raw)
+            csv_column_raw(field, cell, raw, created=not update)
+        elif cell or update:
+            raw[field.name] = cell or None
+    values, errors = validate(schema, raw)
     return CsvRow(line, cells, values, errors)
 
 
-def parse_import(view: "ModelView[Any]", data: bytes) -> tuple[list[str], list[CsvRow]]:
+def parse_import(
+    view: "ModelView[Any]", data: bytes, *, update: bool
+) -> tuple[list[str], list[CsvRow]]:
     try:
         source = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -115,15 +139,25 @@ def parse_import(view: "ModelView[Any]", data: bytes) -> tuple[list[str], list[C
             raise CsvImportError("The CSV file needs a header row.")
         if len(set(columns)) != len(columns):
             raise CsvImportError("The header contains duplicate columns.")
-        if set(columns).difference(view.import_columns):
+        fields = (
+            (*view.import_key_fields, *view.import_update_fields) if update else view.import_fields
+        )
+        if set(columns).difference(f.name for f in fields):
             raise CsvImportError(
                 "The header contains unknown columns. Use the template's field names."
             )
-        required = [
-            name
-            for name, info in view.import_schema.model_fields.items()
-            if info.is_required() and name not in columns
-        ]
+        if update:
+            required = [name for name in view.import_match_fields if name not in columns]
+            if not required and set(columns) == set(view.import_match_fields):
+                raise CsvImportError("Include at least one column to update.")
+            schema = build_schema(view.model, [f for f in fields if f.name in columns])
+        else:
+            schema = view.import_schema
+            required = [
+                name
+                for name, info in schema.model_fields.items()
+                if info.is_required() and name not in columns
+            ]
         if required:
             raise CsvImportError(f"Missing required columns: {', '.join(required)}.")
 
@@ -137,9 +171,62 @@ def parse_import(view: "ModelView[Any]", data: bytes) -> tuple[list[str], list[C
                 continue
             if len(rows) >= MAX_ROWS:
                 raise CsvImportError(f"Import up to {MAX_ROWS} records at a time.")
-            rows.append(_validate_row(view, columns, cells, line))
+            rows.append(_validate_row(columns, cells, line, fields, schema, update=update))
     except csv.Error as exc:
         raise CsvImportError(f"The CSV could not be read near line {reader.line_num}.") from exc
     if not rows:
         raise CsvImportError("Add at least one record below the header.")
     return columns, rows
+
+
+async def update_target(
+    request: Request,
+    session: AsyncSession,
+    view: "ModelView[Any]",
+    row: CsvRow,
+    seen: set[str],
+    *,
+    confirm: bool,
+) -> Any:
+    columns = inspect(view.model, raiseerr=True).columns
+    stmt = view.get_query(request).where(
+        *(
+            getattr(view.model, name) == column_value(columns[name].type, row.values[name])
+            for name in view.import_match_fields
+        )
+    )
+    if confirm:
+        stmt = stmt.with_for_update(of=view.model)
+    else:
+        fields = [f for f in view.import_update_fields if f.name in row.values]
+        stmt = with_relations(stmt, view.model, fields)
+    matches = (await session.scalars(stmt)).unique().fetchmany(2)
+    if not matches:
+        raise FormError("No accessible record matches this row.")
+    if len(matches) > 1:
+        raise FormError("More than one record matches this row.")
+    obj = matches[0]
+    pk = view.pk_of(obj)
+    if pk in seen:
+        raise FormError("This record is already listed in the CSV.")
+    seen.add(pk)
+    return obj
+
+
+def current_update_values(view: "ModelView[Any]", row: CsvRow, obj: Any) -> dict[str, Any]:
+    current = {}
+    for field in view.import_update_fields:
+        if field.name not in row.values:
+            continue
+        value = getattr(obj, field.name)
+        if value is not None:
+            if isinstance(field, RelationField):
+                value = pk_string_for(field.target, value)
+            elif isinstance(value, enum.Enum):
+                value = value.value
+            elif field.kind == "json":
+                value = json.dumps(value, ensure_ascii=False, default=str)
+            elif isinstance(value, bool):
+                value = "true" if value else "false"
+        current[field.name] = value
+    return current

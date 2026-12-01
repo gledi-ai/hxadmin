@@ -185,10 +185,10 @@ def parse_form(
     return raw
 
 
-def csv_column_raw(field_: Field, value: str, raw: dict[str, Any]) -> None:
-    if field_.kind == "bool" and value == "":
+def csv_column_raw(field_: Field, value: str, raw: dict[str, Any], *, created: bool) -> None:
+    if created and field_.kind == "bool" and value == "":
         return
-    converted = _column_raw(field_, value, created=True)
+    converted = _column_raw(field_, value, created=created)
     if converted is not _OMITTED:
         raw[field_.name] = converted
 
@@ -216,7 +216,7 @@ def validate(schema: type[BaseModel], raw: Mapping[str, Any]) -> tuple[dict[str,
     return model.model_dump(exclude_unset=True), FormErrors()
 
 
-def _column_value(type_: TypeEngine[Any], value: Any) -> Any:
+def column_value(type_: TypeEngine[Any], value: Any) -> Any:
     if value is None or not isinstance(type_, Enum) or type_.enum_class is None:
         return value
     members: dict[str, enum.Enum] = {str(m.value): m for m in type_.enum_class}
@@ -275,7 +275,7 @@ async def apply(
                     obj, field_.name, await resolve_relation(admin, request, session, field_, value)
                 )
             elif isinstance(field_, Field) and not field_.readonly:
-                setattr(obj, field_.name, _column_value(columns[field_.name].type, value))
+                setattr(obj, field_.name, column_value(columns[field_.name].type, value))
 
 
 def _relation_initial(admin: "HxAdmin", field_: RelationField, obj: Any) -> list[tuple[str, str]]:

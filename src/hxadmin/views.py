@@ -62,6 +62,8 @@ class ModelView[T]:
     export_columns: ClassVar[tuple[str, ...]] = ()
     export_max_rows: ClassVar[int | None] = 10_000
     import_columns: ClassVar[tuple[str, ...]] = ()
+    import_match_fields: ClassVar[tuple[str, ...]] = ()
+    import_update_columns: ClassVar[tuple[str, ...]] = ()
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {}
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -161,6 +163,7 @@ class ModelView[T]:
             else self.create_schema
         )
         self.import_fields = self._resolve_import_fields(mapped_fields)
+        self.import_key_fields, self.import_update_fields = self._resolve_import_update_fields()
         self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
         self.actions, self._action_attrs = self._collect_actions()
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
@@ -238,16 +241,64 @@ class ModelView[T]:
             if name not in schema_fields:
                 raise ValueError(f"{owner}: {name!r} is not a writable create field")
             field = fields[name]
-            if isinstance(field, RelationField) and (
-                field.multiple
-                or not field.fk_columns
-                or inspect(self.model, raiseerr=True).relationships[name].viewonly
-            ):
-                raise ValueError(f"{owner}: {name!r} must be a writable many-to-one relationship")
+            self._check_import_relation(field)
         for name, info in schema_fields.items():
             if info.is_required() and name not in self.import_columns:
                 raise ValueError(f"{owner}: import_columns must include {name!r}")
         return tuple(fields[name] for name in self.import_columns)
+
+    def _check_import_relation(self, field: Field | RelationField) -> None:
+        if isinstance(field, RelationField) and (
+            field.multiple
+            or not field.fk_columns
+            or inspect(self.model, raiseerr=True).relationships[field.name].viewonly
+        ):
+            raise ValueError(
+                f"{type(self).__name__}: {field.name!r} must be a writable many-to-one relationship"
+            )
+
+    def _resolve_import_update_fields(
+        self,
+    ) -> tuple[tuple[Field, ...], tuple[Field | RelationField, ...]]:
+        if not self.import_match_fields and not self.import_update_columns:
+            return (), ()
+        owner = type(self).__name__
+        if not self.import_match_fields or not self.import_update_columns:
+            raise ValueError(
+                f"{owner}: configure both import_match_fields and import_update_columns"
+            )
+        names = (*self.import_match_fields, *self.import_update_columns)
+        if len(set(names)) != len(names):
+            raise ValueError(f"{owner}: CSV match and update columns must be distinct")
+
+        keys: list[Field] = []
+        for name in self.import_match_fields:
+            field = self.fields.get(name)
+            if not isinstance(field, Field) or field.kind not in {
+                "str",
+                "text",
+                "int",
+                "uuid",
+                "enum",
+            }:
+                raise ValueError(f"{owner}: {name!r} must be a supported CSV match column")
+            keys.append(replace(field, readonly=False, required=True))
+
+        edited = {field.name: field for field in self.edit_fields}
+        update: list[Field | RelationField] = []
+        for name in self.import_update_columns:
+            field = edited.get(name)
+            if not isinstance(field, (Field, RelationField)) or (
+                isinstance(field, Field) and (field.readonly or field.widget == "password")
+            ):
+                raise ValueError(f"{owner}: {name!r} is not a writable edit field")
+            self._check_import_relation(field)
+            if isinstance(field, RelationField) and set(field.fk_columns).intersection(
+                (*names, *self.pk_names)
+            ):
+                raise ValueError(f"{owner}: {name!r} overlaps a CSV match or update column")
+            update.append(field)
+        return tuple(keys), tuple(update)
 
     def _resolve_form_field(self, item: str | Field | ExtraField | FileField) -> FormControl:
         if isinstance(item, ExtraField):
@@ -391,6 +442,9 @@ class ModelView[T]:
 
     def allows_import(self, request: Request) -> bool:
         return bool(self.import_fields) and self.allows_operation(request, "create")
+
+    def allows_import_update(self, request: Request) -> bool:
+        return bool(self.import_update_fields) and self.allows_operation(request, "edit")
 
     def is_action_allowed(self, request: Request, name: str) -> bool:
         """Whether the current user may run action `name`; disallowed actions are hidden, 403."""

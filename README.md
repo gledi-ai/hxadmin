@@ -36,6 +36,8 @@ Documentation: [gledi-ai.github.io/hxadmin](https://gledi-ai.github.io/hxadmin/)
 
 To try audit history, edit a task in the ORM demo or a stock move in the Core table demo, then open **History** on its detail page. See the [audit history guide](docs/audit.md) to enable it in your app.
 
+In the ORM demo, open **Tasks → Update from CSV** to preview and apply changes to existing tasks. Follow the [CSV update walkthrough](docs/import.md#try-it-in-the-demo) for a sample file.
+
 ## Development
 
 ```bash

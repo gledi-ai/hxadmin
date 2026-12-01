@@ -39,9 +39,11 @@ from hxadmin.import_csv import (
     MAX_ROWS,
     CsvImportError,
     CsvRow,
+    current_update_values,
     import_payload,
     parse_import,
     template_bytes,
+    update_target,
 )
 from hxadmin.inlines import (
     InlineChange,
@@ -769,9 +771,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             created=True,
         )
 
-    def _import_view(request: Request, identity: str) -> ModelView[Any]:
+    def _import_view(request: Request, identity: str, *, update: bool) -> ModelView[Any]:
         view = _view(admin, request, identity)
-        if not view.allows_import(request):
+        allowed = view.allows_import_update(request) if update else view.allows_import(request)
+        if not allowed:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return view
 
@@ -779,6 +782,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         view: ModelView[Any],
         *,
+        update: bool,
         columns: Sequence[str] = (),
         rows: Sequence[CsvRow] = (),
         payload: str = "",
@@ -794,6 +798,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "rows": rows,
                 "payload": payload,
                 "error": error,
+                "update": update,
                 "max_rows": MAX_ROWS,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if invalid else status.HTTP_200_OK,
@@ -802,17 +807,25 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         return response
 
     @router.get("/{identity}/_import/template", name="import_template")
-    async def import_template(request: Request, identity: str) -> Response:
-        view = _import_view(request, identity)
+    async def import_template(request: Request, identity: str, update: bool = False) -> Response:
+        view = _import_view(request, identity, update=update)
+        columns = (
+            (*view.import_match_fields, *view.import_update_columns)
+            if update
+            else view.import_columns
+        )
+        filename = "update-template.csv" if update else "import-template.csv"
         return Response(
-            template_bytes(view.import_columns),
+            template_bytes(columns),
             media_type=CSV_MEDIA_TYPE,
-            headers={"Content-Disposition": 'attachment; filename="import-template.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     @router.get("/{identity}/_import/upload", name="import_form", response_class=HTMLResponse)
-    async def import_form(request: Request, identity: str) -> HTMLResponse:
-        return _render_import(request, _import_view(request, identity))
+    async def import_form(request: Request, identity: str, update: bool = False) -> HTMLResponse:
+        return _render_import(
+            request, _import_view(request, identity, update=update), update=update
+        )
 
     async def _commit_import(
         request: Request,
@@ -820,38 +833,49 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view: ModelView[Any],
         columns: list[str],
         rows: list[CsvRow],
+        *,
+        update: bool,
     ) -> Response:
         actor_id = None
         if audit is not None and view.audit_fields:
             actor_id = await session.run_sync(lambda _: audit.actor_id(request.state.hxadmin_user))
         active_row: CsvRow | None = None
         committing = False
+        fields = view.import_update_fields if update else view.import_fields
+        seen: set[str] = set()
         try:
             with guard_commit(session, operation="a CSV import"):
                 for row in rows:
                     active_row = row
-                    obj = view.model()
+                    before: Snapshot = {}
+                    if update:
+                        obj = await update_target(request, session, view, row, seen, confirm=True)
+                        if actor_id is not None:
+                            before = await session.run_sync(
+                                lambda _, target: snapshot(target, view.audit_fields), obj
+                            )
+                    else:
+                        obj = view.model()
                     try:
-                        await apply(
-                            admin, request, session, view, obj, row.values, view.import_fields
-                        )
+                        await apply(admin, request, session, view, obj, row.values, fields)
                     except LookupError as exc:
                         raise FormError("Unknown selection.", field=str(exc)) from exc
-                    session.add(obj)
+                    if not update:
+                        session.add(obj)
                     transaction = session.get_transaction()
-                    await view.on_save(request, session, obj, created=True)
+                    await view.on_save(request, session, obj, created=not update)
                     if session.get_transaction() is not transaction:
                         raise RuntimeError("Leave transaction control for CSV imports to hxadmin")
                     await session.flush()
                     await _audit_save(
-                        session, view, obj, view.pk_of(obj), actor_id, {}, created=True
+                        session, view, obj, view.pk_of(obj), actor_id, before, created=not update
                     )
             committing = True
             await session.commit()
         except (IntegrityError, DataError, FormError) as exc:
             await _rollback(request, session)
             errors = _save_errors(exc, view.writable_fields)
-            message = "No records were imported."
+            message = "No records were updated." if update else "No records were imported."
             if active_row is not None and not committing:
                 active_row.errors = errors
             elif errors.form:
@@ -859,6 +883,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return _render_import(
                 request,
                 view,
+                update=update,
                 columns=columns,
                 rows=rows,
                 error=message,
@@ -867,28 +892,41 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             await _rollback(request, session)
             raise
         count = len(rows)
+        verb = "Updated" if update else "Imported"
         return admin.redirect(
             request,
             admin.url(request, f"/{view.identity}/"),
-            toast=Toast(f"Imported {count} {'record' if count == 1 else 'records'}."),
+            toast=Toast(f"{verb} {count} {'record' if count == 1 else 'records'}."),
         )
 
     async def _handle_import(
-        request: Request, identity: str, session: AsyncSession, *, confirm: bool
+        request: Request, identity: str, session: AsyncSession, *, confirm: bool, update: bool
     ) -> Response:
-        view = _import_view(request, identity)
+        view = _import_view(request, identity, update=update)
         try:
             data = await import_payload(request, confirm=confirm)
-            columns, rows = parse_import(view, data)
+            columns, rows = parse_import(view, data, update=update)
         except CsvImportError as exc:
-            return _render_import(request, view, error=str(exc))
+            return _render_import(request, view, update=update, error=str(exc))
         if confirm:
             if any(row.errors for row in rows):
-                return _render_import(request, view, columns=columns, rows=rows)
-            return await _commit_import(request, session, view, columns, rows)
+                return _render_import(request, view, update=update, columns=columns, rows=rows)
+            return await _commit_import(request, session, view, columns, rows, update=update)
 
-        relations = [field for field in view.import_fields if isinstance(field, RelationField)]
+        fields = view.import_update_fields if update else view.import_fields
+        relations = [field for field in fields if isinstance(field, RelationField)]
+        seen: set[str] = set()
         for row in rows:
+            if update and not row.errors:
+                try:
+                    obj = await update_target(request, session, view, row, seen, confirm=False)
+                    row.current = await session.run_sync(
+                        lambda _, target, record: current_update_values(view, record, target),
+                        obj,
+                        row,
+                    )
+                except FormError as exc:
+                    row.errors = FormErrors(form=exc.message)
             for field in relations:
                 if field.name in row.values:
                     try:
@@ -897,24 +935,34 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                         )
                     except LookupError:
                         row.errors.fields[field.name] = "Unknown selection."
+                current = row.current.get(field.name)
+                if current is not None:
+                    try:
+                        await resolve_relation(admin, request, session, field, current)
+                    except LookupError:
+                        row.current[field.name] = "Unavailable"
         payload = "" if any(row.errors for row in rows) else b64encode(data).decode("ascii")
-        return _render_import(request, view, columns=columns, rows=rows, payload=payload)
+        return _render_import(
+            request, view, update=update, columns=columns, rows=rows, payload=payload
+        )
 
     @router.post("/{identity}/_import/upload", name="import_preview")
     async def import_preview(
         request: Request,
         identity: str,
         session: Annotated[AsyncSession, Depends(admin.current_session)],
+        update: bool = False,
     ) -> Response:
-        return await _handle_import(request, identity, session, confirm=False)
+        return await _handle_import(request, identity, session, confirm=False, update=update)
 
     @router.post("/{identity}/_import/confirm", name="import_confirm")
     async def import_confirm(
         request: Request,
         identity: str,
         session: Annotated[AsyncSession, Depends(admin.current_session)],
+        update: bool = False,
     ) -> Response:
-        return await _handle_import(request, identity, session, confirm=True)
+        return await _handle_import(request, identity, session, confirm=True, update=update)
 
     def _related_field(request: Request, view: ModelView[Any], rel: str) -> RelationField:
         if not view.allows_operation(request, "view"):

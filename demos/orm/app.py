@@ -147,7 +147,10 @@ class TaskView(DemoPermissions, ModelView[Task]):
     page_size = 5
     list_filters = ("status", "priority", "due_date", "title", "project", "assignee")
     export_formats = ("csv", "xlsx")
+    export_columns = ("id", *list_columns)
     import_columns = ("title", "project", "status", "priority", "due_date", "assignee")
+    import_match_fields = ("id",)
+    import_update_columns = ("title", "status", "priority", "due_date", "assignee")
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {
         "status": {"todo": "neutral", "doing": "accent", "done": "success"}
     }

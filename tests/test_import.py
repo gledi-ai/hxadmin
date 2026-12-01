@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from hxadmin import ExtraField, FormError, HxAdmin, ModelOperation, ModelView, define_audit_table
-from tests.conftest import AppFactory, Base, Post, User
+from tests.conftest import AppFactory, Base, Post, User, Vote
 from tests.test_detail import seed
 
 POST_IMPORT = "/admin/post/_import"
@@ -23,7 +23,9 @@ def audit_table() -> Iterator[Table]:
     Base.metadata.remove(table)
 
 
-def build(factory: AppFactory, audit_table: Table) -> FastAPI:
+def build(
+    factory: AppFactory, audit_table: Table, *, match_posts_by_status: bool = False
+) -> FastAPI:
     app = factory.app(seed=seed)
 
     def auth(request: Request) -> str:
@@ -37,7 +39,12 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
     class UserView(ModelView[User]):
         model = User
         import_columns = ("email", "active")
+        import_match_fields = ("email",)
+        import_update_columns = ("active",)
         audit_fields = ("email", "active")
+
+        def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
+            return operation != "edit" or request.state.hxadmin_user != "reader"
 
         def get_query(self, request: Request) -> Select[User]:
             stmt = super().get_query(request)
@@ -54,6 +61,8 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
             ExtraField("reason", "str", required=True),
         )
         import_columns = ("title", "author", "status", "body")
+        import_match_fields = ("status",) if match_posts_by_status else ("id",)
+        import_update_columns = ("title", "author", "body")
         audit_fields = ("title", "author_id")
 
         def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
@@ -68,11 +77,20 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
                 await session.commit()
             obj.title = obj.title.upper()
 
+    @admin.register
+    class VoteView(ModelView[Vote]):
+        model = Vote
+        import_match_fields = ("user_id", "post_id")
+        import_update_columns = ("value",)
+
     return app
 
 
-def preview(client: TestClient, base: str, data: bytes, **headers: str):
-    return client.post(f"{base}/upload", files={"csv": ("records.csv", data)}, headers=headers)
+def preview(client: TestClient, base: str, data: bytes, *, update: bool = False, **headers: str):
+    mode = "?update=true" if update else ""
+    return client.post(
+        f"{base}/upload{mode}", files={"csv": ("records.csv", data)}, headers=headers
+    )
 
 
 def payload(html: str) -> str:
@@ -81,9 +99,10 @@ def payload(html: str) -> str:
     return match[1]
 
 
-def confirm(client: TestClient, base: str, html: str, **headers: str):
+def confirm(client: TestClient, base: str, html: str, *, update: bool = False, **headers: str):
+    mode = "?update=true" if update else ""
     return client.post(
-        f"{base}/confirm",
+        f"{base}/confirm{mode}",
         files={"csv": (None, payload(html))},
         headers=headers,
         follow_redirects=False,
@@ -218,3 +237,106 @@ def test_import_configuration_rejects_invalid_columns() -> None:
         ReadonlyColumn()
     with pytest.raises(ValueError, match="'tags' must be a writable many-to-one relationship"):
         Collections()
+
+
+def test_csv_update_previews_and_audits_existing_records(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        assert "Update from CSV" in client.get("/admin/post/").text
+        template = client.get(f"{POST_IMPORT}/template?update=true")
+        assert template.content.decode("utf-8-sig") == "id,title,author,body\r\n"
+
+        result = preview(client, POST_IMPORT, b"id,title,author\n1,Changed,2\n", update=True)
+        assert result.status_code == 200
+        assert "Current: Hello" in result.text
+        assert "Submitted: Changed" in result.text
+        assert "Current: 1" in result.text
+        assert "Submitted: 2" in result.text
+        assert f'action="{POST_IMPORT}/confirm?update=true"' in result.text
+        assert "Hello" in client.get("/admin/post/1").text
+        assert confirm(client, POST_IMPORT, result.text, update=True).status_code == 303
+        assert "Updated 1 record." in client.get("/admin/post/").text
+        assert "CHANGED" in client.get("/admin/post/1").text
+        assert client.get("/admin/post/2").status_code == 404
+
+        history = client.get("/admin/post/_history/1").text
+        assert '"Hello"' in history
+        assert '"CHANGED"' in history
+        assert "by operator" in history
+
+        scoped = preview(
+            client, POST_IMPORT, b"id,author\n1,1\n", update=True, **{"X-Scope": "active"}
+        )
+        assert scoped.status_code == 200
+        assert "Current: Unavailable" in scoped.text
+        assert "Current: 2" not in scoped.text
+
+        votes = "/admin/vote/_import"
+        assert client.get(f"{votes}/upload").status_code == 403
+        result = preview(client, votes, b"post_id,value,user_id\n1,9,2\n", update=True)
+        assert result.status_code == 200
+        assert "Current: 5" in result.text
+        assert confirm(client, votes, result.text, update=True).status_code == 303
+        result = preview(client, votes, b"user_id,post_id,value\n2,1,10\n", update=True)
+        assert "Current: 9" in result.text
+
+
+def test_csv_update_rechecks_edit_permission_and_scope(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        reader = {"X-Actor": "reader"}
+        scope = {"X-Scope": "active"}
+        listing = client.get("/admin/user/", headers=reader).text
+        assert "Update from CSV" not in listing
+        assert "Import CSV" in listing
+        for path in ("upload", "template"):
+            assert (
+                client.get(f"{USER_IMPORT}/{path}?update=true", headers=reader).status_code == 403
+            )
+
+        data = b"email,active\nada@x.io,false\nbob@x.io,true\n"
+        assert preview(client, USER_IMPORT, data, update=True, **reader).status_code == 403
+        restricted = preview(client, USER_IMPORT, data, update=True, **scope)
+        assert restricted.status_code == 422
+        assert "No accessible record matches this row." in restricted.text
+        accepted = preview(client, USER_IMPORT, data, update=True)
+        assert accepted.status_code == 200
+        assert confirm(client, USER_IMPORT, accepted.text, update=True, **reader).status_code == 403
+        rejected = confirm(client, USER_IMPORT, accepted.text, update=True, **scope)
+        assert rejected.status_code == 422
+        assert "No records were updated." in rejected.text
+        # The earlier row was rolled back when the second target failed its scope check.
+        assert "Current: true" in preview(client, USER_IMPORT, data, update=True, **scope).text
+
+
+def test_csv_update_rejects_ambiguous_and_duplicate_matches(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table, match_posts_by_status=True)) as client:
+        initial = preview(
+            client, POST_IMPORT, b"status,title\ndraft,first\ndraft,second\n", update=True
+        )
+        assert initial.status_code == 422
+        assert "This record is already listed in the CSV." in initial.text
+
+        create = preview(client, POST_IMPORT, b"title,author\nSecond,1\n")
+        assert confirm(client, POST_IMPORT, create.text).status_code == 303
+        multiple = preview(client, POST_IMPORT, b"status,title\ndraft,first\n", update=True)
+        assert multiple.status_code == 422
+        assert "More than one record matches this row." in multiple.text
+        assert f'action="{POST_IMPORT}/confirm?update=true"' not in multiple.text
+
+
+def test_csv_update_rolls_back_on_save_hook_error(factory: AppFactory, audit_table: Table) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        create = preview(client, POST_IMPORT, b"title,author\nSecond,1\n")
+        assert confirm(client, POST_IMPORT, create.text).status_code == 303
+        changes = preview(client, POST_IMPORT, b"id,title\n1,First\n2,Rejected\n", update=True)
+        assert changes.status_code == 200
+        result = confirm(client, POST_IMPORT, changes.text, update=True)
+        assert result.status_code == 422
+        assert "Title rejected by the save hook." in result.text
+        assert "Hello" in client.get("/admin/post/1").text
+        assert "FIRST" not in client.get("/admin/post/_history/1").text
