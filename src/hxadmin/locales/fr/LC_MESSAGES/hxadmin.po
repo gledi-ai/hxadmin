@@ -1,0 +1,643 @@
+# French translations for hxadmin.
+msgid ""
+msgstr ""
+"Project-Id-Version: hxadmin\n"
+"Report-Msgid-Bugs-To: https://github.com/gledi-ai/hxadmin/issues\n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Language: fr\n"
+"Language-Team: French\n"
+"Plural-Forms: nplurals=3; plural=(n == 0 || n == 1) ? 0 : n != 0 && n % "
+"1000000 == 0 ? 1 : 2;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#, python-format
+msgid "%(action)s as %(format)s"
+msgstr "%(action)s au format %(format)s"
+
+#, python-format
+msgid "%(action)s failed."
+msgstr "Échec de l’action « %(action)s »."
+
+#, python-format
+msgid "%(count)s selected"
+msgstr "Sélection : %(count)s"
+
+#, python-format
+msgid "%(field)s contains"
+msgstr "%(field)s contient"
+
+#, python-format
+msgid "%(model)s “%(label)s” created."
+msgstr "Création de %(model)s « %(label)s » terminée."
+
+#, python-format
+msgid "%(model)s “%(label)s” deleted."
+msgstr "Suppression de %(model)s « %(label)s » terminée."
+
+#, python-format
+msgid "%(model)s “%(label)s” saved."
+msgstr "Enregistrement de %(model)s « %(label)s » terminé."
+
+#, python-format
+msgid "Add %(model)s"
+msgstr "Ajouter : %(model)s"
+
+msgid "Add at least one record below the header."
+msgstr "Ajoutez au moins un enregistrement sous l’en-tête."
+
+#, python-format
+msgid "Back to %(models)s"
+msgstr "Retour à la liste : %(models)s"
+
+msgid "Back to dashboard"
+msgstr "Retour au tableau de bord"
+
+msgid "Bad Request"
+msgstr "Requête incorrecte"
+
+msgid "CSV file"
+msgstr "Fichier CSV"
+
+msgid "CSV line"
+msgstr "Ligne du CSV"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Cancel edit"
+msgstr "Annuler la modification"
+
+msgid "Choose a CSV file that is 1 MiB or smaller."
+msgstr "Choisissez un fichier CSV de 1 Mio maximum."
+
+msgid "Choose a CSV file to import."
+msgstr "Choisissez un fichier CSV à importer."
+
+#, python-format
+msgid "Choose a file of at most %(limit)s bytes."
+msgstr "Choisissez un fichier de %(limit)s octets maximum."
+
+#, python-format
+msgid "Choose a file with one of these extensions: %(extensions)s."
+msgstr "Choisissez un fichier avec l’une de ces extensions : %(extensions)s."
+
+msgid "Choose a valid option."
+msgstr "Choisissez une option valide."
+
+msgid "Choose a valid raster image."
+msgstr "Choisissez une image matricielle valide."
+
+msgid "Choose an image with at most 25 million pixels."
+msgstr "Choisissez une image de 25 millions de pixels maximum."
+
+msgid "Choose another file"
+msgstr "Choisir un autre fichier"
+
+msgid "Choose either replacement or removal."
+msgstr "Choisissez de remplacer ou de supprimer le fichier."
+
+msgid "Choose one file to upload."
+msgstr "Choisissez un seul fichier à envoyer."
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "Clear selection"
+msgstr "Effacer la sélection"
+
+msgid "Close"
+msgstr "Fermer"
+
+msgid "Close navigation"
+msgstr "Fermer la navigation"
+
+msgid "Command palette"
+msgstr "Palette de commandes"
+
+msgid "Confirm"
+msgstr "Confirmer"
+
+msgid "Conflict"
+msgstr "Conflit"
+
+msgid "Contains…"
+msgstr "Contient…"
+
+msgid "Correct the highlighted rows and upload the file again."
+msgstr "Corrigez les lignes mises en évidence et envoyez à nouveau le fichier."
+
+#, python-format
+msgid "Couldn't delete %(model)s “%(label)s”: other records still refer to it."
+msgstr ""
+"Impossible de supprimer %(model)s « %(label)s » : d’autres "
+"enregistrements y font encore référence."
+
+msgid "Couldn't save: the database rejected a value."
+msgstr "Impossible d’enregistrer : la base de données a refusé une valeur."
+
+msgid ""
+"Couldn't save: this conflicts with existing data (for example a duplicate"
+" value)."
+msgstr ""
+"Impossible d’enregistrer en raison d’un conflit avec les données "
+"existantes, par exemple une valeur en double."
+
+msgid "Created"
+msgstr "Création"
+
+msgid "Cross-origin request blocked."
+msgstr "Requête interorigine bloquée."
+
+#, python-format
+msgid "Current: %(value)s"
+msgstr "Valeur actuelle : %(value)s"
+
+msgid "Dark"
+msgstr "Sombre"
+
+msgid "Dashboard"
+msgstr "Tableau de bord"
+
+msgid "Delete"
+msgstr "Supprimer"
+
+#, python-format
+msgid "Delete %(record)s?"
+msgstr "Supprimer %(record)s ?"
+
+#, python-format
+msgid "Delete %(record)s? This cannot be undone."
+msgstr "Supprimer %(record)s ? Cette action est irréversible."
+
+msgid "Discard draft"
+msgstr "Abandonner le brouillon"
+
+msgid "Dismiss"
+msgstr "Fermer"
+
+msgid "Download template"
+msgstr "Télécharger le modèle"
+
+msgid "E-mail"
+msgstr "Adresse e-mail"
+
+msgid "Edit"
+msgstr "Modifier"
+
+#, python-format
+msgid "Edit %(record)s"
+msgstr "Modifier : %(record)s"
+
+msgid "Empty"
+msgstr "Vide"
+
+msgid "Enter a valid UUID."
+msgstr "Saisissez un UUID valide."
+
+msgid "Enter a valid date and time."
+msgstr "Saisissez une date et une heure valides."
+
+msgid "Enter a valid date."
+msgstr "Saisissez une date valide."
+
+msgid "Enter a valid integer."
+msgstr "Saisissez un nombre entier valide."
+
+msgid "Enter a valid number."
+msgstr "Saisissez un nombre valide."
+
+msgid "Enter a valid time."
+msgstr "Saisissez une heure valide."
+
+#, python-format
+msgid "Enter a value greater than or equal to %(limit)s."
+msgstr "Saisissez une valeur supérieure ou égale à %(limit)s."
+
+#, python-format
+msgid "Enter a value less than or equal to %(limit)s."
+msgstr "Saisissez une valeur inférieure ou égale à %(limit)s."
+
+msgid "Enter valid JSON."
+msgstr "Saisissez du JSON valide."
+
+#, python-format
+msgid "Error %(code)s"
+msgstr "Erreur %(code)s"
+
+#, python-format
+msgid "Expected %(count)s columns."
+msgstr "Nombre de colonnes attendu : %(count)s."
+
+msgid "Export all matching"
+msgstr "Exporter tous les résultats"
+
+msgid "Export formats"
+msgstr "Formats d’export"
+
+#, python-format
+msgid "Export is limited to %(limit)s rows; narrow the search or filters."
+msgstr ""
+"L’export est limité à %(limit)s lignes. Affinez la recherche ou les "
+"filtres."
+
+msgid "Export selected"
+msgstr "Exporter la sélection"
+
+msgid "First page"
+msgstr "Première page"
+
+msgid "Forbidden"
+msgstr "Accès interdit"
+
+msgid "From"
+msgstr "De"
+
+msgid "Go to"
+msgstr "Accéder à"
+
+msgid "History"
+msgstr "Historique"
+
+#, python-format
+msgid "Import %(models)s"
+msgstr "Importer : %(models)s"
+
+#, python-format
+msgid "Import %(num)s record"
+msgid_plural "Import %(num)s records"
+msgstr[0] "Importer %(num)s enregistrement"
+msgstr[1] "Importer %(num)s enregistrements"
+msgstr[2] "Importer %(num)s enregistrements"
+
+msgid "Import CSV"
+msgstr "Importer un CSV"
+
+#, python-format
+msgid "Import up to %(limit)s records at a time."
+msgstr "Importez au maximum %(limit)s enregistrements à la fois."
+
+#, python-format
+msgid "Imported %(num)s record."
+msgid_plural "Imported %(num)s records."
+msgstr[0] "%(num)s enregistrement importé."
+msgstr[1] "%(num)s enregistrements importés."
+msgstr[2] "%(num)s enregistrements importés."
+
+msgid "Include at least one column to update."
+msgstr "Incluez au moins une colonne à mettre à jour."
+
+msgid "Last page"
+msgstr "Dernière page"
+
+msgid "Light"
+msgstr "Clair"
+
+msgid "Load older changes"
+msgstr "Afficher les modifications antérieures"
+
+msgid "Loading…"
+msgstr "Chargement…"
+
+msgid "Log out"
+msgstr "Se déconnecter"
+
+msgid "Main"
+msgstr "Navigation principale"
+
+#, python-format
+msgid "Match records by %(fields)s. Include the columns you want to update."
+msgstr ""
+"Identifiez les enregistrements avec les champs suivants : %(fields)s. "
+"Incluez les colonnes à mettre à jour."
+
+msgid "Method Not Allowed"
+msgstr "Méthode non autorisée"
+
+#, python-format
+msgid "Missing required columns: %(columns)s."
+msgstr "Colonnes obligatoires manquantes : %(columns)s."
+
+msgid "More actions"
+msgstr "Autres actions"
+
+msgid "More than one record matches this row."
+msgstr "Plusieurs enregistrements correspondent à cette ligne."
+
+#, python-format
+msgid "New %(model)s"
+msgstr "Créer : %(model)s"
+
+msgid "Next page"
+msgstr "Page suivante"
+
+msgid "No"
+msgstr "Non"
+
+#, python-format
+msgid "No %(models)s match these filters"
+msgstr "Aucun résultat pour ces filtres : %(models)s"
+
+#, python-format
+msgid "No %(models)s yet"
+msgstr "Aucun élément dans la liste : %(models)s"
+
+msgid "No accessible record matches this row."
+msgstr "Aucun enregistrement accessible ne correspond à cette ligne."
+
+msgid "No changes recorded yet."
+msgstr "Aucune modification enregistrée."
+
+#, python-format
+msgid "No matches for “%(query)s”."
+msgstr "Aucun résultat pour « %(query)s »."
+
+msgid "No matches."
+msgstr "Aucun résultat."
+
+msgid "No models registered."
+msgstr "Aucun modèle enregistré."
+
+msgid "No records were imported."
+msgstr "Aucun enregistrement n’a été importé."
+
+msgid "No records were updated."
+msgstr "Aucun enregistrement n’a été mis à jour."
+
+msgid "No results"
+msgstr "Aucun résultat"
+
+msgid "No rows selected."
+msgstr "Aucune ligne sélectionnée."
+
+msgid "Not Found"
+msgstr "Introuvable"
+
+msgid "Nothing here."
+msgstr "Aucun élément."
+
+msgid "Page"
+msgstr "Page"
+
+msgid "Password"
+msgstr "Mot de passe"
+
+msgid "Preview import"
+msgstr "Prévisualiser l’import"
+
+msgid "Preview updates"
+msgstr "Prévisualiser les modifications"
+
+#, python-format
+msgid "Preview · %(num)s record"
+msgid_plural "Preview · %(num)s records"
+msgstr[0] "Aperçu · %(num)s enregistrement"
+msgstr[1] "Aperçu · %(num)s enregistrements"
+msgstr[2] "Aperçu · %(num)s enregistrements"
+
+msgid "Previous page"
+msgstr "Page précédente"
+
+msgid "Remove"
+msgstr "Retirer"
+
+msgid "Remove existing file"
+msgstr "Supprimer le fichier existant"
+
+msgid "Reset"
+msgstr "Réinitialiser"
+
+msgid "Reset filters"
+msgstr "Réinitialiser les filtres"
+
+msgid "Results"
+msgstr "Résultats"
+
+msgid "Row actions"
+msgstr "Actions sur la ligne"
+
+msgid "Rows per page"
+msgstr "Lignes par page"
+
+msgid "Save"
+msgstr "Enregistrer"
+
+#, python-format
+msgid "Save %(model)s"
+msgstr "Enregistrer : %(model)s"
+
+msgid "Save and add another"
+msgstr "Enregistrer et en ajouter un autre"
+
+#, python-format
+msgid "Save and add another %(model)s"
+msgstr "Enregistrer et ajouter un autre élément : %(model)s"
+
+msgid "Save the CSV file as UTF-8 and upload it again."
+msgstr "Enregistrez le fichier CSV en UTF-8 et envoyez-le à nouveau."
+
+#, python-format
+msgid "Search %(field)s options"
+msgstr "Rechercher parmi les options de %(field)s"
+
+#, python-format
+msgid "Search %(model)s"
+msgstr "Rechercher : %(model)s"
+
+#, python-format
+msgid "Search %(model)s…"
+msgstr "Rechercher : %(model)s…"
+
+msgid "Search or jump to"
+msgstr "Rechercher ou accéder à"
+
+msgid "Search or jump to…"
+msgstr "Rechercher ou accéder à…"
+
+msgid "Search…"
+msgstr "Rechercher…"
+
+#, python-format
+msgid "Select %(record)s"
+msgstr "Sélectionner %(record)s"
+
+msgid "Select all"
+msgstr "Tout sélectionner"
+
+#, python-format
+msgid "Showing %(start)s–%(end)s of %(total)s"
+msgstr "Résultats %(start)s à %(end)s sur %(total)s"
+
+msgid "Sign in"
+msgstr "Se connecter"
+
+msgid "Something went wrong while loading this page."
+msgstr "Une erreur est survenue lors du chargement de cette page."
+
+msgid "Something went wrong."
+msgstr "Une erreur est survenue."
+
+msgid "Submit each related record only once."
+msgstr "Soumettez chaque enregistrement lié une seule fois."
+
+msgid "Submit each related row only once."
+msgstr "Soumettez chaque ligne liée une seule fois."
+
+#, python-format
+msgid "Submitted: %(value)s"
+msgstr "Valeur envoyée : %(value)s"
+
+msgid "System"
+msgstr "Système"
+
+#, python-format
+msgid "The CSV could not be read near line %(line)s."
+msgstr "Impossible de lire le fichier CSV vers la ligne %(line)s."
+
+msgid "The CSV file needs a header row."
+msgstr "Le fichier CSV doit comporter une ligne d’en-tête."
+
+msgid "The file could not be stored."
+msgstr "Impossible d’enregistrer le fichier."
+
+msgid "The form exceeds the 64 MiB upload limit."
+msgstr "Le formulaire dépasse la limite d’envoi de 64 Mio."
+
+msgid "The header contains duplicate columns."
+msgstr "L’en-tête contient des colonnes en double."
+
+msgid "The header contains unknown columns. Use the template's field names."
+msgstr ""
+"L’en-tête contient des colonnes inconnues. Utilisez les noms de champs du"
+" modèle."
+
+msgid "The new record must belong to this related collection."
+msgstr "Le nouvel enregistrement doit appartenir à cette collection liée."
+
+msgid "The page you're looking for doesn't exist or has been moved."
+msgstr "La page recherchée n’existe pas ou a été déplacée."
+
+msgid "The record must belong to this related collection."
+msgstr "L’enregistrement doit appartenir à cette collection liée."
+
+msgid "The storage key exceeds the column length."
+msgstr "La clé de stockage dépasse la longueur de la colonne."
+
+msgid "The upload could not be read."
+msgstr "Impossible de lire le fichier envoyé."
+
+#, python-brace-format
+msgid "Theme: {current} (click for {next})"
+msgstr "Thème : {current} (cliquer pour passer à {next})"
+
+#, python-brace-format
+msgid "Theme: {current}, switch to {next}"
+msgstr "Thème : {current}, passer à {next}"
+
+msgid "This change conflicts with other data."
+msgstr "Cette modification entre en conflit avec d’autres données."
+
+msgid "This field is required."
+msgstr "Ce champ est obligatoire."
+
+msgid "This file changed. Reload the form and try again."
+msgstr "Ce fichier a changé. Rechargez le formulaire et réessayez."
+
+msgid "This record is already listed in the CSV."
+msgstr "Cet enregistrement figure déjà dans le fichier CSV."
+
+msgid "To"
+msgstr "À"
+
+msgid "Today"
+msgstr "Aujourd’hui"
+
+msgid "Toggle navigation"
+msgstr "Afficher ou masquer la navigation"
+
+msgid "Toggle sidebar"
+msgstr "Afficher ou masquer la barre latérale"
+
+msgid "Toggle theme"
+msgstr "Changer de thème"
+
+msgid "Try a different search."
+msgstr "Essayez une autre recherche."
+
+msgid "Unauthorized"
+msgstr "Authentification requise"
+
+msgid "Unknown selection."
+msgstr "Sélection inconnue."
+
+#, python-format
+msgid "Up to %(limit)s records and 1 MiB per file."
+msgstr "Jusqu’à %(limit)s enregistrements et 1 Mio par fichier."
+
+#, python-format
+msgid "Update %(models)s"
+msgstr "Mettre à jour : %(models)s"
+
+#, python-format
+msgid "Update %(models)s from CSV"
+msgstr "Mettre à jour depuis un CSV : %(models)s"
+
+#, python-format
+msgid "Update %(num)s record"
+msgid_plural "Update %(num)s records"
+msgstr[0] "Mettre à jour %(num)s enregistrement"
+msgstr[1] "Mettre à jour %(num)s enregistrements"
+msgstr[2] "Mettre à jour %(num)s enregistrements"
+
+msgid "Update from CSV"
+msgstr "Mettre à jour depuis un CSV"
+
+msgid "Updated"
+msgstr "Modification"
+
+#, python-format
+msgid "Updated %(num)s record."
+msgid_plural "Updated %(num)s records."
+msgstr[0] "%(num)s enregistrement mis à jour."
+msgstr[1] "%(num)s enregistrements mis à jour."
+msgstr[2] "%(num)s enregistrements mis à jour."
+
+msgid "Upload the file again to preview it."
+msgstr "Envoyez à nouveau le fichier pour afficher son aperçu."
+
+#, python-format
+msgid "Use at most %(limit)s characters."
+msgstr "Saisissez au maximum %(limit)s caractères."
+
+msgid "Use the template’s column names."
+msgstr "Utilisez les noms de colonnes du modèle."
+
+msgid "View"
+msgstr "Afficher"
+
+msgid "Yes"
+msgstr "Oui"
+
+msgid "You don't have permission to view this page."
+msgstr "Vous n’avez pas l’autorisation de consulter cette page."
+
+#, python-format
+msgid "by %(actor)s"
+msgstr "par %(actor)s"
+
+msgid "changed to"
+msgstr "remplacé par"
+
+msgid "of"
+msgstr "sur"
+
+#, python-format
+msgid "to %(admin)s"
+msgstr "à %(admin)s"
+
+#, python-brace-format
+msgid "{count} selected"
+msgstr "Sélection : {count}"

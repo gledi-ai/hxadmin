@@ -33,6 +33,18 @@ so uv doesn't switch the environment back to the version in `.python-version`.
 - Update `docs/` when behaviour changes. `make docs` builds them strictly.
 - Vendored frontend libraries are pinned in `vendor.json`. Update them with `make vendor/update <package>`, never by hand.
 
+## Updating translations
+
+After marking new messages with `gettext` or `ngettext`, extract the messages, update the French catalog, and fill in the new translations in `src/hxadmin/locales/fr/LC_MESSAGES/hxadmin.po`.
+
+```sh
+uv run --locked pybabel extract -F babel.cfg -k _translate:2 --no-location -s -o /tmp/hxadmin.pot src/hxadmin
+uv run --locked pybabel update -i /tmp/hxadmin.pot -d src/hxadmin/locales -D hxadmin -l fr
+uv run --locked pybabel compile -d src/hxadmin/locales -D hxadmin --statistics
+```
+
+Commit the edited `.po` and compiled `.mo` together. The wheel uses the compiled catalog at runtime.
+
 ## Commits and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, ...); the `commit-msg` hook enforces it. `feat`, `fix`, `perf`, `refactor` and `docs` commits appear in the changelog, so write their subject for users.

@@ -35,6 +35,8 @@ from hxadmin.forms import (
     resolve_relation,
     validate,
 )
+from hxadmin.i18n import gettext as _
+from hxadmin.i18n import ngettext
 from hxadmin.import_csv import (
     MAX_ROWS,
     CsvImportError,
@@ -75,9 +77,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("hxadmin")
 
-CONFLICT_MESSAGE = (
-    "Couldn't save: this conflicts with existing data (for example a duplicate value)."
-)
 LOOKUP_LIMIT = 20
 LOOKUP_SCAN_MAX = 2000
 
@@ -110,8 +109,11 @@ async def _require_related(
 ) -> None:
     belongs = select(1).select_from(view.model).where(*view.pk_clauses(pk), relation_filter)
     if await session.scalar(belongs) is None:
-        record = "new record" if created else "record"
-        raise FormError(f"The {record} must belong to this related collection.")
+        raise FormError(
+            _("The new record must belong to this related collection.")
+            if created
+            else _("The record must belong to this related collection.")
+        )
 
 
 def _is_htmx(request: Request) -> bool:
@@ -159,7 +161,7 @@ def _list_return_url(request: Request, list_url: str) -> str:
 
 
 def build_router(admin: "HxAdmin") -> APIRouter:
-    router = APIRouter(dependencies=[Depends(admin.current_user)])
+    router = APIRouter(dependencies=[Depends(admin._localized_user)])
     audit = admin._audit
 
     async def _display_matches(session: AsyncSession, stmt: Select[Any], q: str) -> list[Any]:
@@ -328,7 +330,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         except Exception:
             await _rollback(request, session)
             logger.exception("Action %r on %r failed", declared.name, view.identity)
-            failed = Toast(f"{declared.label} failed.", "error")
+            failed = Toast(_("%(action)s failed.", action=declared.label), "error")
             if _is_htmx(request):
                 return _toast_only(500, failed)
             return admin.redirect(request, back, toast=failed)
@@ -493,10 +495,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     ) -> FormErrors:
         if isinstance(exc, IntegrityError):
             logger.warning("Save rejected by a database constraint: %s", exc.orig)
-            return FormErrors({}, form=CONFLICT_MESSAGE)
+            return FormErrors(
+                {},
+                form=_(
+                    "Couldn't save: this conflicts with existing data "
+                    "(for example a duplicate value)."
+                ),
+            )
         if isinstance(exc, DataError):
             logger.warning("Save rejected by the database: %s", exc.orig)
-            return FormErrors({}, form="Couldn't save: the database rejected a value.")
+            return FormErrors({}, form=_("Couldn't save: the database rejected a value."))
         if exc.field is not None and any(f.name == exc.field for f in fields):
             return FormErrors({exc.field: exc.message})
         return FormErrors({}, form=exc.message)
@@ -567,7 +575,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         try:
             await apply(admin, request, session, view, obj, change.values, row.fields)
         except LookupError as exc:
-            raise FormError("Unknown selection.", field=str(exc)) from exc
+            raise FormError(_("Unknown selection."), field=str(exc)) from exc
         if created:
             session.add(obj)
             await session.run_sync(lambda _: _bind_parent(obj, parent, group.relationship))
@@ -649,7 +657,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 try:
                     await apply(admin, request, session, view, obj, values, fields)
                 except LookupError as exc:
-                    raise FormError("Unknown selection.", field=str(exc)) from exc
+                    raise FormError(_("Unknown selection."), field=str(exc)) from exc
                 await files.apply(session, obj, fields, form, created=created)
                 if created:
                     session.add(obj)
@@ -710,7 +718,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 await _rollback(request, session)
                 raise
             else:
-                done = Toast(f"{view.name} “{label}” {'created' if created else 'saved'}.")
+                done = Toast(
+                    _("%(model)s “%(label)s” created.", model=view.name, label=label)
+                    if created
+                    else _("%(model)s “%(label)s” saved.", model=view.name, label=label)
+                )
                 if listing is not None:
                     listing.headers["HX-Trigger"] = hx_trigger(done)
                     return listing
@@ -859,7 +871,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     try:
                         await apply(admin, request, session, view, obj, row.values, fields)
                     except LookupError as exc:
-                        raise FormError("Unknown selection.", field=str(exc)) from exc
+                        raise FormError(_("Unknown selection."), field=str(exc)) from exc
                     if not update:
                         session.add(obj)
                     transaction = session.get_transaction()
@@ -875,7 +887,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         except (IntegrityError, DataError, FormError) as exc:
             await _rollback(request, session)
             errors = _save_errors(exc, view.writable_fields)
-            message = "No records were updated." if update else "No records were imported."
+            message = _("No records were updated.") if update else _("No records were imported.")
             if active_row is not None and not committing:
                 active_row.errors = errors
             elif errors.form:
@@ -892,11 +904,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             await _rollback(request, session)
             raise
         count = len(rows)
-        verb = "Updated" if update else "Imported"
+        message = (
+            ngettext("Updated %(num)s record.", "Updated %(num)s records.", count, num=count)
+            if update
+            else ngettext("Imported %(num)s record.", "Imported %(num)s records.", count, num=count)
+        )
         return admin.redirect(
             request,
             admin.url(request, f"/{view.identity}/"),
-            toast=Toast(f"{verb} {count} {'record' if count == 1 else 'records'}."),
+            toast=Toast(message),
         )
 
     async def _handle_import(
@@ -1182,7 +1198,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             list_url = admin.url(request, f"/{view.identity}/")
             query = request.url.query
             too_many = Toast(
-                f"Export is limited to {limit:,} rows; narrow the search or filters.", "warning"
+                _(
+                    "Export is limited to %(limit)s rows; narrow the search or filters.",
+                    limit=f"{limit:,}",
+                ),
+                "warning",
             )
             return admin.redirect(
                 request, f"{list_url}?{query}" if query else list_url, toast=too_many
@@ -1204,7 +1224,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         pks = list(dict.fromkeys(v for v in data.getlist("pks") if isinstance(v, str)))
         objs = await fetch_by_pks(session, view.model, pks, stmt=view.get_query(request))
         if not objs:
-            empty = Toast("No rows selected.", "warning")
+            empty = Toast(_("No rows selected."), "warning")
             if _is_htmx(request):
                 return _toast_only(400, empty)
             list_url = admin.url(request, f"/{view.identity}/")
@@ -1333,12 +1353,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             logger.warning("Delete rejected by a database constraint: %s", exc.orig)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Couldn't delete {view.name} “{label}”: other records still refer to it.",
+                detail=_(
+                    "Couldn't delete %(model)s “%(label)s”: other records still refer to it.",
+                    model=view.name,
+                    label=label,
+                ),
             ) from None
         except Exception:
             await _rollback(request, session)
             raise
-        deleted = Toast(f"{view.name} “{label}” deleted.")
+        deleted = Toast(_("%(model)s “%(label)s” deleted.", model=view.name, label=label))
         list_url = admin.url(request, f"/{view.identity}/")
         return admin.redirect(request, _list_return_url(request, list_url), toast=deleted)
 

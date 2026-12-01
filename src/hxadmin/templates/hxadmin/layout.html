@@ -1,6 +1,6 @@
 {% import "hxadmin/_macros.html" as m with context %}
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="{{ hx_locale() }}" class="h-full">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -55,7 +55,11 @@
           },
           label: function (mode) {
             mode = mode || this.mode;
-            return mode.charAt(0).toUpperCase() + mode.slice(1);
+            return {
+              light: {{ gettext("Light")|tojson }},
+              dark: {{ gettext("Dark")|tojson }},
+              system: {{ gettext("System")|tojson }},
+            }[mode];
           },
           cycle: function () {
             this.mode = this.next();
@@ -167,20 +171,8 @@
           },
         };
       });
-      Alpine.data("dateInput", function (kind, initial, format) {
-        // The vendored library's built-in default locale is Russian; force English.
-        var EN_LOCALE = {
-          days: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-          daysShort: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-          daysMin: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
-          months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
-          monthsShort: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
-          today: "Today",
-          clear: "Clear",
-          dateFormat: "MM/dd/yyyy",
-          timeFormat: "HH:mm",
-          firstDay: 0,
-        };
+      var pickerLocales = {{ hx_date_picker_locales()|tojson }};
+      Alpine.data("dateInput", function (kind, initial, format, locale) {
         var dates = window.hxadminDates;
         function parse(iso) { return dates.parseIso(kind, iso); }
         function toIso(date) { return dates.toIso(kind, date); }
@@ -193,7 +185,7 @@
             var initialDate = parse(this.value);
             var popover = this.$el.closest("[role=dialog]");
             this.picker = new AirDatepicker(this.$refs.visible, Object.assign(popover ? { position: dates.besidePanel(popover) } : {}, {
-              locale: EN_LOCALE,
+              locale: pickerLocales[locale || "en"],
               container: popover || "",
               offset: 4,
               showEvent: popover ? "click" : "focus",
@@ -224,7 +216,7 @@
           commit: function () {
             var text = this.$refs.visible.value.trim();
             if (!text) return this.clear();
-            var typed = dates.parseTyped(kind, text);
+            var typed = dates.parseTyped(kind, text, format);
             if (typed) return this.picker.selectDate(typed);
             var current = parse(this.value);
             this.$refs.visible.value = current ? this.picker.formatDate(current, format) : "";
@@ -321,7 +313,7 @@
         m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(iso);
         return m ? build(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0)) : null;
       }
-      function parseTyped(kind, text) {
+      function parseTyped(kind, text, format) {
         var m;
         if (kind === "time") {
           m = /^(\d{1,2}):(\d{2})$/.exec(text);
@@ -329,7 +321,8 @@
         }
         m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(text);
         if (!m || (kind === "date" && m[4] !== undefined)) return null;
-        return build(+m[3], +m[1], +m[2], +(m[4] || 0), +(m[5] || 0));
+        var dayFirst = (format || "").startsWith("dd/");
+        return build(+m[3], +(dayFirst ? m[2] : m[1]), +(dayFirst ? m[1] : m[2]), +(m[4] || 0), +(m[5] || 0));
       }
       function toIso(kind, date) {
         if (!date) return "";
@@ -420,13 +413,13 @@
           {% endif %}
           <span class="truncate text-sm font-semibold lg:collapsed:hidden">{{ admin.title }}</span>
         </a>
-        {% set _toggle_tip %}Toggle sidebar <span class="mac:hidden">Ctrl+B</span><span class="hidden mac:inline">⌘B</span>{% endset %}
+        {% set _toggle_tip %}{{ gettext('Toggle sidebar') }} <span class="mac:hidden">Ctrl+B</span><span class="hidden mac:inline">⌘B</span>{% endset %}
         {% call m.tooltip(_toggle_tip, placement="right") %}
-        {{ m.icon_button('panel-left', 'Toggle sidebar', class='shrink-0 max-lg:hidden lg:collapsed:absolute lg:collapsed:top-16 lg:collapsed:left-1/2 lg:collapsed:-translate-x-1/2', attrs={'@click': 'toggle()'}) }}
+        {{ m.icon_button('panel-left', gettext('Toggle sidebar'), class='shrink-0 max-lg:hidden lg:collapsed:absolute lg:collapsed:top-16 lg:collapsed:left-1/2 lg:collapsed:-translate-x-1/2', attrs={'@click': 'toggle()'}) }}
         {% endcall %}
-        {{ m.icon_button('x', 'Close navigation', class='shrink-0 lg:hidden', attrs={'@click': 'sidebarOpen = false'}) }}
+        {{ m.icon_button('x', gettext('Close navigation'), class='shrink-0 lg:hidden', attrs={'@click': 'sidebarOpen = false'}) }}
       </div>
-      <nav class="flex-1 overflow-y-auto px-3 py-2 lg:collapsed:pt-14" aria-label="Main">
+      <nav class="flex-1 overflow-y-auto px-3 py-2 lg:collapsed:pt-14" aria-label="{{ gettext('Main') }}">
         {% for group in nav %}
         <div class="mb-2"{% if group.label %} data-nav-group="{{ group.label }}" x-data="{ open: localStorage.getItem('hxadmin-group-' + ({{ group.label|tojson|forceescape }})) !== 'closed' }"{% endif %}>
           {% if group.label %}
@@ -467,8 +460,8 @@
         <span class="flex-1 lg:collapsed:hidden"></span>
         {% endif %}
         {% if admin.logout_url %}
-        {% call m.tooltip("Log out", placement="right") %}
-        {{ m.icon_button('log-out', 'Log out', href=admin.logout_url, class='shrink-0') }}
+        {% call m.tooltip(gettext("Log out"), placement="right") %}
+        {{ m.icon_button('log-out', gettext('Log out'), href=admin.logout_url, class='shrink-0') }}
         {% endcall %}
         {% endif %}
       </div>
@@ -476,36 +469,36 @@
     </aside>
     <div class="flex min-w-0 flex-1 flex-col">
       <header class="flex h-14 items-center gap-3 border-b border-border bg-surface px-4">
-        {{ m.icon_button('menu', 'Toggle navigation', class='lg:hidden', attrs={'@click': 'sidebarOpen = !sidebarOpen'}) }}
+        {{ m.icon_button('menu', gettext('Toggle navigation'), class='lg:hidden', attrs={'@click': 'sidebarOpen = !sidebarOpen'}) }}
         <div class="min-w-0 flex-1 truncate text-sm text-fg-muted">{% block breadcrumb %}{% endblock %}</div>
         <div x-data="palette()" @keydown.window="if (($event.ctrlKey || $event.metaKey) && $event.key.toLowerCase() === 'k') { $event.preventDefault(); launch(); }">
-          {{ m.icon_button('search', 'Search or jump to', 'ghost', class='sm:hidden', attrs={'@click': 'launch()'}) }}
+          {{ m.icon_button('search', gettext('Search or jump to'), 'ghost', class='sm:hidden', attrs={'@click': 'launch()'}) }}
           <button type="button" @click="launch()"
                   class="hidden items-center gap-2 rounded-md border border-input bg-surface px-3 py-1.5 text-sm text-fg-muted shadow-sm hover:bg-surface-2 sm:flex sm:w-64">
             {{ m.icon('search', 'size-4 shrink-0') }}
-            <span class="flex-1 truncate text-left">Search or jump to…</span>
+            <span class="flex-1 truncate text-left">{{ gettext('Search or jump to…') }}</span>
             {% set _palette_key %}<span class="mac:hidden">Ctrl+K</span><span class="hidden mac:inline">⌘K</span>{% endset %}
             {{ m.kbd(_palette_key) }}
           </button>
-          {% call m.dialog("palette", "Command palette", open="open", close="close()", size="lg", dismissible=False, title_class="sr-only", class="gap-0! sm:mt-[12vh] sm:self-start") %}
+          {% call m.dialog("palette", gettext("Command palette"), open="open", close="close()", size="lg", dismissible=False, title_class="sr-only", class="gap-0! sm:mt-[12vh] sm:self-start") %}
           <div class="flex items-center gap-2 border-b border-border pb-3">
             {{ m.icon('search', 'size-4 shrink-0 text-fg-muted') }}
             <input type="search" name="q" x-ref="input" role="combobox" aria-expanded="true" aria-controls="palette-results"
-                   aria-autocomplete="list" aria-activedescendant="" placeholder="Search or jump to…"
+                   aria-autocomplete="list" aria-activedescendant="" placeholder="{{ gettext('Search or jump to…') }}"
                    autocomplete="off" autofocus
                    class="w-full border-0 bg-transparent p-0 text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-0 [&::-webkit-search-cancel-button]:hidden"
                    hx-get="{{ admin.url(request, '/_palette') }}" hx-target="#palette-results" hx-swap="innerHTML"
                    hx-trigger="input changed delay:150ms, palette-open"
                    @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="choose()">
           </div>
-          <div id="palette-results" x-ref="results" role="listbox" aria-label="Results" class="-mx-2 mt-2 max-h-80 overflow-y-auto"></div>
+          <div id="palette-results" x-ref="results" role="listbox" aria-label="{{ gettext('Results') }}" class="-mx-2 mt-2 max-h-80 overflow-y-auto"></div>
           {% endcall %}
         </div>
         <div x-data="theme()" x-init="apply()" class="flex">
-          {% set _theme_tip %}<span x-text="'Theme: ' + label() + ' (click for ' + label(next()) + ')'"></span>{% endset %}
+          {% set _theme_tip %}<span x-text="{{ gettext('Theme: {current} (click for {next})')|tojson|forceescape }}.replace('{current}', label()).replace('{next}', label(next()))"></span>{% endset %}
           {% call m.tooltip(_theme_tip, placement="bottom") %}
-          <button type="button" data-theme-toggle @click="cycle()" :aria-label="'Theme: ' + label() + ', switch to ' + label(next())"
-                  aria-label="Toggle theme" class="{{ m.button_classes('ghost', 'md', True) }}">
+          <button type="button" data-theme-toggle @click="cycle()" :aria-label="{{ gettext('Theme: {current}, switch to {next}')|tojson|forceescape }}.replace('{current}', label()).replace('{next}', label(next()))"
+                  aria-label="{{ gettext('Toggle theme') }}" class="{{ m.button_classes('ghost', 'md', True) }}">
             <span data-theme-icon="light" x-show="mode === 'light'">{{ m.icon('sun', 'size-4') }}</span>
             <span data-theme-icon="dark" x-show="mode === 'dark'" x-cloak>{{ m.icon('moon', 'size-4') }}</span>
             <span data-theme-icon="system" x-show="mode === 'system'" x-cloak>{{ m.icon('monitor', 'size-4') }}</span>
@@ -529,16 +522,16 @@
         <span data-toast-icon="warning" x-show="toast.level === 'warning'" class="text-warning">{{ m.icon('triangle-alert', 'size-4') }}</span>
         <span data-toast-icon="error" x-show="toast.level === 'error'" class="text-danger">{{ m.icon('circle-x', 'size-4') }}</span>
         <span class="flex-1 pt-0.5" x-text="toast.message"></span>
-        <button type="button" @click="dismiss(toast.id)" class="text-fg-muted hover:text-fg" aria-label="Dismiss">{{ m.icon('x', 'size-4') }}</button>
+        <button type="button" @click="dismiss(toast.id)" class="text-fg-muted hover:text-fg" aria-label="{{ gettext('Dismiss') }}">{{ m.icon('x', 'size-4') }}</button>
       </div>
     </template>
   </div>
-  {% call m.dialog("confirm-dialog", "Confirm", open="confirm", close="dismiss()", size="sm", dismissible=False, title_expr="(confirm && confirm.title) || 'Confirm'") %}
+  {% call m.dialog("confirm-dialog", gettext("Confirm"), open="confirm", close="dismiss()", size="sm", dismissible=False, title_expr="(confirm && confirm.title) || " ~ gettext("Confirm")|tojson|forceescape) %}
   <p class="text-sm text-fg-muted" x-text="confirm && confirm.message"></p>
   <form method="post" :action="confirm && confirm.action" class="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"
         @submit="if (confirm && confirm.submit) { $event.preventDefault(); var run = confirm.submit; confirm = null; run(); }">
-    {{ m.button('Cancel', attrs={'@click': 'dismiss()'}) }}
-    <button type="submit" :class="(confirm && confirm.danger) ? {{ m.button_classes('danger')|tojson|forceescape }} : {{ m.button_classes('primary')|tojson|forceescape }}">Confirm</button>
+    {{ m.button(gettext('Cancel'), attrs={'@click': 'dismiss()'}) }}
+    <button type="submit" :class="(confirm && confirm.danger) ? {{ m.button_classes('danger')|tojson|forceescape }} : {{ m.button_classes('primary')|tojson|forceescape }}">{{ gettext('Confirm') }}</button>
   </form>
   {% endcall %}
 </body>

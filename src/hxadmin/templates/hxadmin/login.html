@@ -1,11 +1,11 @@
 {% import "hxadmin/_macros.html" as m with context %}
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="{{ hx_locale() }}" class="h-full">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Sign in · {{ admin.title }}</title>
+  <title>{{ gettext('Sign in') }} · {{ admin.title }}</title>
   <script>
     (function () {
       var mode = localStorage.getItem("hxadmin-theme") || "light";
@@ -24,8 +24,8 @@
       <span class="flex size-10 items-center justify-center rounded-lg bg-accent text-base font-semibold text-accent-fg">{{ admin.title[:1]|upper }}</span>
       {% endif %}
       <div>
-        <h1 class="text-xl font-semibold">Sign in</h1>
-        <p class="mt-1 text-sm text-fg-muted">to {{ admin.title }}</p>
+        <h1 class="text-xl font-semibold">{{ gettext('Sign in') }}</h1>
+        <p class="mt-1 text-sm text-fg-muted">{{ gettext('to %(admin)s', admin=admin.title) }}</p>
       </div>
     </div>
     {% call m.card() %}
@@ -39,10 +39,10 @@
         <input id="login-username" name="username" value="{{ username }}" autocomplete="username" required{% if not username %} autofocus{% endif %}{% if error %} aria-invalid="true"{% endif %} class="{{ control }}">
       </div>
       <div>
-        <label for="login-password" class="block text-sm font-medium">Password</label>
+        <label for="login-password" class="block text-sm font-medium">{{ gettext('Password') }}</label>
         <input id="login-password" type="password" name="password" autocomplete="current-password" required{% if username %} autofocus{% endif %}{% if error %} aria-invalid="true"{% endif %} class="{{ control }}">
       </div>
-      {{ m.button("Sign in", "primary", type="submit", class="w-full") }}
+      {{ m.button(gettext("Sign in"), "primary", type="submit", class="w-full") }}
     </form>
     {% endcall %}
     {% if note %}

@@ -7,7 +7,7 @@
 <div class="mb-4 flex flex-col gap-1">
   {% if back_url %}
   <a href="{{ back_url }}" class="inline-flex w-fit items-center gap-1 text-sm text-fg-muted hover:text-fg">
-    {{ m.icon('chevron-left', 'size-4') }}Back to {{ view.name_plural }}
+    {{ m.icon('chevron-left', 'size-4') }}{{ gettext('Back to %(models)s', models=view.name_plural) }}
   </a>
   {% endif %}
   <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4" data-detail-header>
@@ -19,10 +19,10 @@
       {% if inline_actions %}
       {% for action in row_actions %}{{ m.action_button(view, action, obj, 'detail', m.button_classes('secondary')) }}{% endfor %}
       {% endif %}
-      {% if view.allows_operation(request, 'edit') %}{{ m.button('Edit', 'primary', icon='pencil', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit')) }}{% endif %}
+      {% if view.allows_operation(request, 'edit') %}{{ m.button(gettext('Edit'), 'primary', icon='pencil', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit')) }}{% endif %}
       {% if show_menu %}
       {% set _menu_trigger %}{{ m.icon('ellipsis', 'size-4') }}{% endset %}
-      {% call m.menu(view.identity ~ '-detail-actions', _menu_trigger, label="More actions", trigger_class=m.button_classes('secondary', square=True), placement="bottom-end") %}
+      {% call m.menu(view.identity ~ '-detail-actions', _menu_trigger, label=gettext("More actions"), trigger_class=m.button_classes('secondary', square=True), placement="bottom-end") %}
       {% for action in menu_actions %}{{ m.action_menu_item(view, action, obj, 'detail', inset=view.allows_operation(request, 'delete')) }}{% endfor %}
       {% if menu_actions and view.allows_operation(request, 'delete') %}{{ m.menu_separator() }}{% endif %}
       {% if view.allows_operation(request, 'delete') %}{{ m.delete_menu_item(view, obj) }}{% endif %}
@@ -50,7 +50,7 @@
 {% set tabs.items = tabs.items + [('related-tab-' ~ field.name, 'related-panel-' ~ field.name, field.label, url)] %}
 {% if field.name == active_collection %}{% set tabs.active = 'related-tab-' ~ field.name %}{% endif %}
 {% endfor %}
-{% if history_url %}{% set tabs.items = tabs.items + [('history-tab', 'history-panel', 'History', history_url)] %}{% endif %}
+{% if history_url %}{% set tabs.items = tabs.items + [('history-tab', 'history-panel', gettext('History'), history_url)] %}{% endif %}
 {% if tabs.items %}
 {% set active_tab = tabs.active or tabs.items[0][0] %}
 <div class="mt-6" x-data="{ tab: {{ active_tab|tojson|forceescape }} }">
@@ -66,7 +66,7 @@
   {% for tab_id, panel_id, label, url in tabs.items %}
   <div x-show="tab === '{{ tab_id }}'" {% if tab_id != active_tab %}x-cloak{% endif %} role="tabpanel" id="{{ panel_id }}" aria-labelledby="{{ tab_id }}" class="hx-list pt-4"
        hx-get="{{ url }}" hx-trigger="intersect once" hx-target="this">
-    <p class="text-sm text-fg-muted">Loading…</p>
+    <p class="text-sm text-fg-muted">{{ gettext('Loading…') }}</p>
   </div>
   {% endfor %}
 </div>

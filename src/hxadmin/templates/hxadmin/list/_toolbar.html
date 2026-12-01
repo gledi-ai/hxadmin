@@ -5,7 +5,7 @@
       hx-trigger="input changed delay:300ms from:#list-q, input delay:300ms target:.hx-filter-text, change target:.hx-filter-pick, submit">
   <label class="relative block min-w-0 flex-1 sm:w-64 sm:flex-none">
     <span class="pointer-events-none absolute inset-y-0 left-2 flex items-center text-fg-muted">{{ m.icon('search', 'size-4') }}</span>
-    <input type="search" id="list-q" name="q" value="{{ params.q }}" placeholder="Search {{ view.name_plural|lower }}"
+    <input type="search" id="list-q" name="q" value="{{ params.q }}" placeholder="{{ gettext('Search %(model)s', model=view.name_plural|lower) }}"
            class="h-8 w-full rounded-md border border-input bg-surface pl-8 pr-2 text-sm"
            {% if not view.searchable %}disabled{% endif %}>
   </label>

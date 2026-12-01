@@ -3,5 +3,5 @@
   {% for row in rows %}<li>{{ admin.display(row) }}</li>{% endfor %}
 </ul>
 {% else %}
-<p class="text-sm text-fg-muted">Nothing here.</p>
+<p class="text-sm text-fg-muted">{{ gettext('Nothing here.') }}</p>
 {% endif %}

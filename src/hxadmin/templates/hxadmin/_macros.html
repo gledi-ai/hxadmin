@@ -54,7 +54,7 @@
   <span class="text-fg-subtle">—</span>
 {%- elif field.kind == "relation" -%}
   {%- if field.multiple -%}
-    {{ value|length }}
+    {{ value|length|hx_display_value }}
   {%- else -%}
     {%- set target = admin.view_for(field.target) -%}
     {%- if not link -%}
@@ -66,28 +66,26 @@
     {%- endif -%}
   {%- endif -%}
 {%- elif field.kind == "bool" and field.name in view.badges -%}
-  {{ badge('Yes' if value else 'No', view.badge_tone(field.name, 'true' if value else 'false')) }}
+  {{ badge(gettext('Yes') if value else gettext('No'), view.badge_tone(field.name, 'true' if value else 'false')) }}
 {%- elif field.kind == "bool" -%}
-  <span aria-label="{{ 'Yes' if value else 'No' }}" class="{{ 'text-accent' if value else 'text-fg-muted' }}">{{ icon('check' if value else 'x', 'size-4 inline') }}</span>
+  <span aria-label="{{ gettext('Yes') if value else gettext('No') }}" class="{{ 'text-accent' if value else 'text-fg-muted' }}">{{ icon('check' if value else 'x', 'size-4 inline') }}</span>
 {%- elif field.kind == "enum" -%}
   {%- set raw = value.value if value.value is defined else value -%}
   {{ badge(raw, view.badge_tone(field.name, raw)) }}
-{%- elif field.kind in ("datetime", "date", "time") -%}
-  {{ value.isoformat(" ", "minutes") if field.kind == "datetime" else value.isoformat() }}
 {%- else -%}
-  {{ value }}
+  {{ value|hx_display_value }}
 {%- endif -%}
 {%- endmacro %}
 
 {% macro delete_menu_item(view, obj) -%}
 {%- set url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/delete') -%}
 {%- set payload = {
-    "title": "Delete " ~ view.name|lower ~ "?",
-    "message": "Delete " ~ view.display(obj) ~ "? This cannot be undone.",
+    "title": gettext("Delete %(record)s?", record=view.name|lower),
+    "message": gettext("Delete %(record)s? This cannot be undone.", record=view.display(obj)),
     "danger": true,
 } -%}
 {%- set submit = "htmx.ajax('POST', " ~ url|tojson|forceescape ~ ", {swap: 'none'})" -%}
-{{ menu_item("Delete", icon="trash-2", tone="danger", attrs={"@click": "close(true); $dispatch('confirm', Object.assign(" ~ payload|tojson|forceescape ~ ", {submit: () => " ~ submit ~ "}))"}) }}
+{{ menu_item(gettext("Delete"), icon="trash-2", tone="danger", attrs={"@click": "close(true); $dispatch('confirm', Object.assign(" ~ payload|tojson|forceescape ~ ", {submit: () => " ~ submit ~ "}))"}) }}
 {%- endmacro %}
 
 {% macro bulk_bar(view, oob=False) -%}
@@ -96,10 +94,10 @@
 <div id="list-bulk-actions"{% if oob %} hx-swap-oob="true"{% endif %} x-show="count > 0" x-cloak
      class="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm max-sm:order-last max-sm:basis-full">
   {%- if bulk_actions or export_formats %}
-  <span class="mr-1 font-medium" role="status" x-text="count + ' selected'"></span>
+  <span class="mr-1 font-medium" role="status" x-text="{{ gettext('{count} selected')|tojson|forceescape }}.replace('{count}', count)"></span>
   {%- for action in bulk_actions %}{{ action_button(view, action, none, 'list', button_classes('secondary', 'sm')) }}{% endfor %}
   {{ export_control(export_formats, admin.url(request, '/' ~ view.identity ~ '/_export/')) }}
-  {{ button('Clear selection', 'ghost', 'sm', attrs={'@click': "document.querySelectorAll('input[form=bulk][name=pks]:checked').forEach(function (c) { c.checked = false; c.dispatchEvent(new Event('change', {bubbles: true})); })"}) }}
+  {{ button(gettext('Clear selection'), 'ghost', 'sm', attrs={'@click': "document.querySelectorAll('input[form=bulk][name=pks]:checked').forEach(function (c) { c.checked = false; c.dispatchEvent(new Event('change', {bubbles: true})); })"}) }}
   {%- endif %}
 </div>
 {%- endmacro %}
@@ -129,19 +127,19 @@
   {%- elif value.min -%}≥ {{ value.min }}
   {%- elif value.max -%}≤ {{ value.max }}
   {%- endif -%}
-  {%- if value.empty %}{{ ' + Empty' if (value.min or value.max) else 'Empty' }}{% endif -%}
+  {%- if value.empty %}{{ (' + ' ~ gettext('Empty')) if (value.min or value.max) else gettext('Empty') }}{% endif -%}
 {%- elif filter.kind == "text" -%}
   {%- if value.values -%}“{{ value.values[0] }}”{%- endif -%}
-  {%- if value.empty %}{{ ' + Empty' if value.values else 'Empty' }}{% endif -%}
+  {%- if value.empty %}{{ (' + ' ~ gettext('Empty')) if value.values else gettext('Empty') }}{% endif -%}
 {%- else -%}
   {%- set names = dict(filter.choices) -%}
   {%- if filter.kind == "relation" -%}{%- set _ = names.update(dict(options)) -%}{%- endif -%}
   {%- if value.values|length > 2 -%}
-    {{ value.values|length }} selected
+    {{ gettext('%(count)s selected', count=value.values|length|hx_display_value) }}
   {%- elif value.values -%}
-    {%- for raw in value.values %}{{ badge(names.get(raw, raw)) }}{% if not loop.last %} {% endif %}{% endfor -%}
+    {%- for raw in value.values %}{{ badge(gettext(names[raw]) if filter.field.kind == 'bool' and raw in names else names.get(raw, raw)) }}{% if not loop.last %} {% endif %}{% endfor -%}
   {%- endif -%}
-  {%- if value.empty %}{{ ' + Empty' if value.values else 'Empty' }}{% endif -%}
+  {%- if value.empty %}{{ (' + ' ~ gettext('Empty')) if value.values else gettext('Empty') }}{% endif -%}
 {%- endif -%}
 {%- endmacro %}
 
@@ -150,27 +148,27 @@
 <div x-data="{ q: '' }" class="space-y-2">
   <label class="relative block">
     <span class="pointer-events-none absolute inset-y-0 left-2 flex items-center text-fg-muted">{{ icon('search', 'size-3.5') }}</span>
-    <input type="search" x-model="q" placeholder="Search…" aria-label="Search {{ filter.label|lower }} options" class="w-full rounded-md border border-input bg-surface py-1 pl-7 pr-2 text-sm">
+    <input type="search" x-model="q" placeholder="{{ gettext('Search…') }}" aria-label="{{ gettext('Search %(field)s options', field=filter.label|lower) }}" class="w-full rounded-md border border-input bg-surface py-1 pl-7 pr-2 text-sm">
   </label>
   <div class="max-h-48 space-y-0.5 overflow-y-auto">
     {%- for raw, label in (filter.choices if filter.kind == "choice" else options) %}
     <label class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-2" x-show="!q || {{ label|lower|tojson|forceescape }}.includes(q.toLowerCase())">
-      <input type="checkbox" name="{{ filter.key }}" value="{{ raw }}"{% if raw in value.values %} checked{% endif %} class="hx-filter-pick"> {{ label }}
+      <input type="checkbox" name="{{ filter.key }}" value="{{ raw }}"{% if raw in value.values %} checked{% endif %} class="hx-filter-pick"> {{ gettext(label) if filter.field.kind == 'bool' else label }}
     </label>
     {%- endfor %}
   </div>
   {%- if filter.nullable %}
-  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> Empty</label>
+  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> {{ gettext('Empty') }}</label>
   {%- endif %}
   <div class="flex justify-end border-t border-border pt-2">
-    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">Clear</button>
+    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">{{ gettext('Clear') }}</button>
   </div>
 </div>
 {%- elif filter.kind == "range" %}
 {%- set input_class = "w-full rounded-md border border-input bg-surface px-2 py-1 text-sm text-fg" -%}
 {%- set date_kind = {"date": "date", "datetime-local": "datetime", "time": "time"}.get(filter.input_type) -%}
 <div class="space-y-2">
-  {%- for bound, text in (("min", "From"), ("max", "To")) %}
+  {%- for bound, text in (("min", gettext("From")), ("max", gettext("To"))) %}
   <label class="block text-xs text-fg-muted"><span class="mb-1 block">{{ text }}</span>
     {%- if date_kind %}
     {{ date_input(filter.key ~ "." ~ bound, value[bound], kind=date_kind, id="filter-" ~ filter.name ~ "-" ~ bound, class=input_class, value_class="hx-filter-pick") }}
@@ -180,20 +178,20 @@
   </label>
   {%- endfor %}
   {%- if filter.nullable %}
-  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> Empty</label>
+  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> {{ gettext('Empty') }}</label>
   {%- endif %}
   <div class="flex justify-end border-t border-border pt-2">
-    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">Clear</button>
+    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">{{ gettext('Clear') }}</button>
   </div>
 </div>
 {%- else %}
 <div class="space-y-2">
-  <input type="search" name="{{ filter.key }}" value="{{ value.values[0] if value.values else '' }}" aria-label="{{ filter.label }} contains" placeholder="Contains…" class="hx-filter-text w-full rounded-md border border-input bg-surface px-2 py-1 text-sm">
+  <input type="search" name="{{ filter.key }}" value="{{ value.values[0] if value.values else '' }}" aria-label="{{ gettext('%(field)s contains', field=filter.label) }}" placeholder="{{ gettext('Contains…') }}" class="hx-filter-text w-full rounded-md border border-input bg-surface px-2 py-1 text-sm">
   {%- if filter.nullable %}
-  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> Empty</label>
+  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> {{ gettext('Empty') }}</label>
   {%- endif %}
   <div class="flex justify-end border-t border-border pt-2">
-    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">Clear</button>
+    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">{{ gettext('Clear') }}</button>
   </div>
 </div>
 {%- endif -%}
@@ -215,11 +213,11 @@
 {%- endmacro %}
 
 {% macro list_count(total, oob=False) -%}
-<span id="list-count"{% if oob %} hx-swap-oob="true"{% endif %} class="font-normal tabular-nums text-fg-muted">{{ total }}</span>
+<span id="list-count"{% if oob %} hx-swap-oob="true"{% endif %} class="font-normal tabular-nums text-fg-muted">{{ total|hx_display_value }}</span>
 {%- endmacro %}
 
 {% macro filter_reset(active, oob=False) -%}
-<span id="list-reset"{% if oob %} hx-swap-oob="true"{% endif %}>{% if active %}<button type="button" class="{{ button_classes('ghost', 'sm') }}" @click="hxadminResetFilters()">Reset</button>{% endif %}</span>
+<span id="list-reset"{% if oob %} hx-swap-oob="true"{% endif %}>{% if active %}<button type="button" class="{{ button_classes('ghost', 'sm') }}" @click="hxadminResetFilters()">{{ gettext('Reset') }}</button>{% endif %}</span>
 {%- endmacro %}
 
 {% set _export_icons = {'csv': 'file-text', 'xlsx': 'table'} %}
@@ -229,8 +227,8 @@
 {%- set href = none if query is none else url ~ '?' ~ query -%}
 {%- set type = 'submit' if query is none else 'button' -%}
 {%- if primary -%}
-  {%- set label = 'Export selected' if query is none else 'Export all matching' -%}
-  {%- set attrs = dict(attrs, **{'aria-label': label ~ ' as ' ~ fmt|upper}) -%}
+  {%- set label = gettext('Export selected') if query is none else gettext('Export all matching') -%}
+  {%- set attrs = dict(attrs, **{'aria-label': gettext('%(action)s as %(format)s', action=label, format=fmt|upper)}) -%}
   {{ button(label, size='sm', icon='download', href=href, type=type, attrs=attrs,
             class='rounded-r-none' if split else '') }}
 {%- else -%}
@@ -247,7 +245,7 @@
   {{- _export_item(default, url ~ default, query, primary=True, split=split) -}}
   {%- if split -%}
     {%- call menu('bulk-export' if bulk else 'list-export', icon('chevron-down'),
-                  label='Export formats',
+                  label=gettext('Export formats'),
                   trigger_class=button_classes('secondary', 'sm', square=True) ~ ' rounded-l-none border-l-0',
                   placement='bottom-end') -%}
       {%- for fmt in formats -%}
@@ -264,9 +262,9 @@
 {% macro row_menu(view, obj, row_actions, id_prefix="") -%}
 {%- set trigger -%}{{ icon('ellipsis', 'size-4') }}{%- endset -%}
 {%- set has_head = view.allows_operation(request, 'view') or view.allows_operation(request, 'edit') or row_actions -%}
-{%- call menu(id_prefix ~ 'row-menu-' ~ view.pk_of(obj), trigger, label='Row actions', trigger_class=button_classes('ghost', 'sm', square=True), placement='bottom-end') -%}
-  {%- if view.allows_operation(request, 'view') %}{{ menu_item('View', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)), icon='eye') }}{% endif %}
-  {%- if view.allows_operation(request, 'edit') %}{{ menu_item('Edit', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit'), icon='pencil') }}{% endif %}
+{%- call menu(id_prefix ~ 'row-menu-' ~ view.pk_of(obj), trigger, label=gettext('Row actions'), trigger_class=button_classes('ghost', 'sm', square=True), placement='bottom-end') -%}
+  {%- if view.allows_operation(request, 'view') %}{{ menu_item(gettext('View'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)), icon='eye') }}{% endif %}
+  {%- if view.allows_operation(request, 'edit') %}{{ menu_item(gettext('Edit'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit'), icon='pencil') }}{% endif %}
   {%- for action in row_actions %}{{ action_menu_item(view, action, obj, 'list', inset=view.allows_operation(request, 'view') or view.allows_operation(request, 'edit') or view.allows_operation(request, 'delete')) }}{% endfor %}
   {%- if view.allows_operation(request, 'delete') and has_head %}{{ menu_separator() }}{% endif %}
   {%- if view.allows_operation(request, 'delete') %}{{ delete_menu_item(view, obj) }}{% endif %}

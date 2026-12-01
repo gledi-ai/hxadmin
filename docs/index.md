@@ -10,6 +10,7 @@ Admin interface for FastAPI and async SQLAlchemy 2.0+, rendered with Jinja2, htm
 - CSV export built in; Excel `.xlsx` export with the `xlsx` extra.
 - [Opt-in CSV import and bulk updates](import.md) with a validation preview.
 - [File and image fields](forms.md#file-and-image-fields) with configurable storage.
+- [English and French](localization.md) with per-request language selection.
 - Light, dark and system themes.
 - Async only, fully typed (`py.typed`), no WTForms, no sync engines.
 

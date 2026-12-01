@@ -18,6 +18,7 @@ from starlette.requests import Request
 
 from hxadmin.fields import FileField, FormControl, ImageField
 from hxadmin.forms import FormError
+from hxadmin.i18n import gettext as _
 from hxadmin.storage import FileStorage
 
 MAX_FORM_BYTES = 64 * 1024 * 1024
@@ -44,7 +45,8 @@ async def read_model_form(request: Request) -> AsyncGenerator[FormData]:
             size += len(chunk)
             if size > MAX_FORM_BYTES:
                 raise HTTPException(
-                    status.HTTP_413_CONTENT_TOO_LARGE, "The form exceeds the 64 MiB upload limit."
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    _("The form exceeds the 64 MiB upload limit."),
                 )
             yield chunk
 
@@ -65,12 +67,12 @@ def _verify_image(content: bytes) -> None:
     try:
         with Image.open(io.BytesIO(content), formats=_IMAGE_FORMATS) as image:
             if image.width * image.height > _MAX_IMAGE_PIXELS:
-                raise ValueError("Choose an image with at most 25 million pixels.")
+                raise ValueError(_("Choose an image with at most 25 million pixels."))
             image.verify()
         with Image.open(io.BytesIO(content), formats=_IMAGE_FORMATS) as image:
             image.load()
     except Image.DecompressionBombError as exc:
-        raise ValueError("Choose an image with at most 25 million pixels.") from exc
+        raise ValueError(_("Choose an image with at most 25 million pixels.")) from exc
     except (
         UnidentifiedImageError,
         OSError,
@@ -79,19 +81,29 @@ def _verify_image(content: bytes) -> None:
         OverflowError,
         struct.error,
     ) as exc:
-        raise ValueError("Choose a valid raster image.") from exc
+        raise ValueError(_("Choose a valid raster image.")) from exc
 
 
 async def _upload_content(field: FileField, upload: UploadFile, filename: str) -> bytes:
     if upload.size is not None and upload.size > field.max_size:
-        raise FormError(f"Choose a file of at most {field.max_size:,} bytes.", field=field.name)
+        raise FormError(
+            _("Choose a file of at most %(limit)s bytes.", limit=f"{field.max_size:,}"),
+            field=field.name,
+        )
     content = await upload.read(field.max_size + 1)
     if len(content) > field.max_size:
-        raise FormError(f"Choose a file of at most {field.max_size:,} bytes.", field=field.name)
+        raise FormError(
+            _("Choose a file of at most %(limit)s bytes.", limit=f"{field.max_size:,}"),
+            field=field.name,
+        )
     extensions = field.accept.split(",") if field.allowed_extensions else ()
     if extensions and PurePosixPath(filename).suffix.lower() not in extensions:
         raise FormError(
-            f"Choose a file with one of these extensions: {field.accept}.", field=field.name
+            _(
+                "Choose a file with one of these extensions: %(extensions)s.",
+                extensions=field.accept,
+            ),
+            field=field.name,
         )
     try:
         if isinstance(field, ImageField):
@@ -131,7 +143,7 @@ class FileChanges:
             if uploads == [""]:
                 uploads = []
             if len(uploads) > 1 or (uploads and not isinstance(uploads[0], UploadFile)):
-                raise FormError("Choose one file to upload.", field=field.name)
+                raise FormError(_("Choose one file to upload."), field=field.name)
             upload = uploads[0] if uploads and isinstance(uploads[0], UploadFile) else None
             remove = form.get(f"{prefix}_hx_remove.{field.name}") == "on"
             previous = (
@@ -141,13 +153,13 @@ class FileChanges:
             )
             if upload is None or not upload.filename:
                 if (created and field.required) or (remove and not field.nullable):
-                    raise FormError("This field is required.", field=field.name)
+                    raise FormError(_("This field is required."), field=field.name)
                 if not remove or not previous:
                     continue
                 key = None
             else:
                 if remove:
-                    raise FormError("Choose either replacement or removal.", field=field.name)
+                    raise FormError(_("Choose either replacement or removal."), field=field.name)
                 filename = file_name(upload.filename)
                 content = await _upload_content(field, upload, filename)
                 # Keep the storage write and its registration together under cancellation.
@@ -158,7 +170,9 @@ class FileChanges:
                         logger.warning(
                             "Upload storage write failed for field %s", field.name, exc_info=True
                         )
-                        raise FormError("The file could not be stored.", field=field.name) from exc
+                        raise FormError(
+                            _("The file could not be stored."), field=field.name
+                        ) from exc
                     self._added.append((field.storage, key))
             column = inspect(obj, raiseerr=True).mapper.columns[field.name]
             if (
@@ -167,7 +181,7 @@ class FileChanges:
                 and column.type.length
                 and len(key) > column.type.length
             ):
-                raise FormError("The storage key exceeds the column length.", field=field.name)
+                raise FormError(_("The storage key exceeds the column length."), field=field.name)
             if created:
                 setattr(obj, field.name, key)
             else:
@@ -198,7 +212,9 @@ class FileChanges:
         connection = await session.connection(bind_arguments={"mapper": mapper})
         result: CursorResult[Any] = await connection.execute(stmt)
         if result.rowcount != 1:
-            raise FormError("This file changed. Reload the form and try again.", field=field.name)
+            raise FormError(
+                _("This file changed. Reload the form and try again."), field=field.name
+            )
         set_committed_value(obj, field.name, key)
 
     async def cleanup(self, *, committed: bool) -> None:

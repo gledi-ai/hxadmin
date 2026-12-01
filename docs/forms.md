@@ -157,7 +157,7 @@ find the **Tasks** section.
 
 ## Dates and times
 
-Date, datetime and time fields use a vendored [Air Datepicker](https://air-datepicker.com), themed with the admin tokens in light and dark. The visible input shows `mm/dd/yyyy` (plus `hh:mm`), while a hidden input carries the submitted ISO value: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` or `HH:MM`. Clearing the input with its `×` clears the value. Use it in your own templates through the `date_input` macro:
+Date, datetime and time fields use a vendored [Air Datepicker](https://air-datepicker.com), themed with the admin tokens in light and dark. The visible input shows `mm/dd/yyyy` in English and `dd/mm/yyyy` in French, with `hh:mm` for datetimes. A hidden input carries the submitted ISO value, such as `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` or `HH:MM`. Clearing the input with its `×` clears the value. Use the `date_input` macro in your own templates.
 
 ```jinja
 {% import "hxadmin/_macros.html" as m with context %}

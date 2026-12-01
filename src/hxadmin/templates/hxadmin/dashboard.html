@@ -7,11 +7,11 @@
     <span class="truncate font-medium">{{ card.label }}</span>
     {% if card.category %}<span class="truncate text-xs text-fg-subtle" data-card-category>{{ card.category }}</span>{% endif %}
   </div>
-  <div class="mt-1 text-2xl font-semibold tabular-nums">{{ card.count if card.count is not none else '—' }}</div>
+  <div class="mt-1 text-2xl font-semibold tabular-nums">{{ card.count|hx_display_value if card.count is not none else '—' }}</div>
 {% endcall %}
 {%- endmacro %}
 {% block content %}
-<h1 class="mb-6 text-xl font-semibold">Dashboard</h1>
+<h1 class="mb-6 text-xl font-semibold">{{ gettext("Dashboard") }}</h1>
 {% for group in dashboard %}
 <section class="mb-8">
   {% if group.label %}<h2 class="mb-3 text-sm font-medium text-fg-muted">{{ group.label }}</h2>{% endif %}
@@ -21,6 +21,6 @@
 </section>
 {% endfor %}
 {% if not dashboard %}
-<p class="text-fg-muted">No models registered.</p>
+<p class="text-fg-muted">{{ gettext('No models registered.') }}</p>
 {% endif %}
 {% endblock %}

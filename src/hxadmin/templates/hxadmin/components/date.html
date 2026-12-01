@@ -21,13 +21,13 @@
 {%- set id = id or ("f-" ~ name) -%}
 
 {%- set format = hx_date_format(kind) -%}
-<div class="relative" x-data="dateInput({{ kind|tojson|forceescape }}, {{ (value or '')|tojson|forceescape }}, {{ format|tojson|forceescape }})">
+<div class="relative" x-data="dateInput({{ kind|tojson|forceescape }}, {{ (value or '')|tojson|forceescape }}, {{ format|tojson|forceescape }}{% if hx_locale() != 'en' %}, {{ hx_locale()|tojson|forceescape }}{% endif %})">
   <input type="hidden" name="{{ name }}" value="{{ value or '' }}" :value="value" x-ref="hidden"{% if value_class %} class="{{ value_class }}"{% endif %}{% if form %} form="{{ form }}"{% endif %} @hxadmin-clear="reset()">
   <input id="{{ id }}" type="text" autocomplete="off" x-ref="visible" @keydown.down.prevent="picker.show()" @change="commit()" placeholder="{{ format|lower }}"
          {% if required %}required{% endif %} {% if readonly %}readonly{% endif %} {% if error %}aria-invalid="true"{% endif %}
          class="{{ class }} pr-8">
   <button type="button" x-show="value" x-cloak @click="clear()" tabindex="-1"
-          class="absolute inset-y-0 right-2 my-auto flex size-5 items-center justify-center text-fg-muted hover:text-fg" aria-label="Clear">
+          class="absolute inset-y-0 right-2 my-auto flex size-5 items-center justify-center text-fg-muted hover:text-fg" aria-label="{{ gettext('Clear') }}">
     {{ _icon("x", "size-3.5") }}
   </button>
 </div>

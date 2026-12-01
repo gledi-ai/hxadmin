@@ -1,14 +1,14 @@
 {% extends "hxadmin/layout.html" %}
 {% import "hxadmin/_macros.html" as m with context %}
 {% block title %}{{ view.name_plural }} · {{ admin.title }}{% endblock %}
-{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">Dashboard</a>{% endblock %}
+{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a>{% endblock %}
 {% block content %}
 <div class="mb-4 flex items-center justify-between gap-4">
   <h1 class="text-xl font-semibold">{{ view.name_plural }} <span class="font-normal text-fg-subtle">·</span> {{ m.list_count(result.total) }}</h1>
   <div class="flex flex-wrap items-center justify-end gap-2">
-    {% if view.allows_import(request) %}{{ m.button('Import CSV', 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload')) }}{% endif %}
-    {% if view.allows_import_update(request) %}{{ m.button('Update from CSV', 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload') ~ '?update=true') }}{% endif %}
-    {% if view.allows_operation(request, 'create') %}{{ m.button('New ' ~ view.name|lower, 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) }}{% endif %}
+    {% if view.allows_import(request) %}{{ m.button(gettext('Import CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload')) }}{% endif %}
+    {% if view.allows_import_update(request) %}{{ m.button(gettext('Update from CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload') ~ '?update=true') }}{% endif %}
+    {% if view.allows_operation(request, 'create') %}{{ m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) }}{% endif %}
   </div>
 </div>
 <div x-data="bulk()">

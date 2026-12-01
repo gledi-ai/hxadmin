@@ -3,24 +3,24 @@
 {% set list_url = admin.url(request, '/' ~ view.identity ~ '/') %}
 {% set import_url = list_url ~ '_import/' %}
 {% set mode_query = '?update=true' if update else '' %}
-{% set heading = ('Update ' if update else 'Import ') ~ view.name_plural|lower %}
-{% block title %}{{ heading }} · {{ admin.title }}{% endblock %}
-{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">Dashboard</a> / <a href="{{ list_url }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
+{% set heading = gettext('Update %(models)s from CSV', models=view.name_plural|lower) if update else gettext('Import %(models)s', models=view.name_plural|lower) %}
+{% block title %}{{ gettext('Update %(models)s', models=view.name_plural|lower) if update else heading }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a> / <a href="{{ list_url }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
 {% block content %}
-<h1 class="mb-4 text-xl font-semibold">{{ heading }}{% if update %} from CSV{% endif %}</h1>
+<h1 class="mb-4 text-xl font-semibold">{{ heading }}</h1>
 {% if error %}
 {{ m.alert(error, 'danger', class='mb-4') }}
 {% elif rows and not payload %}
-{{ m.alert('Correct the highlighted rows and upload the file again.', 'danger', class='mb-4') }}
+{{ m.alert(gettext('Correct the highlighted rows and upload the file again.'), 'danger', class='mb-4') }}
 {% endif %}
 {% if rows %}
 <section class="mb-4 rounded-lg border border-border bg-surface">
-  <h2 class="px-4 py-3 font-semibold">Preview · {{ rows|length }} {{ 'record' if rows|length == 1 else 'records' }}</h2>
+  <h2 class="px-4 py-3 font-semibold">{{ ngettext('Preview · %(num)s record', 'Preview · %(num)s records', rows|length) }}</h2>
   <div class="overflow-x-auto">
     <table class="w-full text-left text-sm">
       <thead>
         <tr class="border-t border-border">
-          <th scope="col" class="px-3 py-2">CSV line</th>
+          <th scope="col" class="px-3 py-2">{{ gettext('CSV line') }}</th>
           {% for column in columns %}<th scope="col" class="px-3 py-2">{{ column }}</th>{% endfor %}
         </tr>
       </thead>
@@ -32,8 +32,8 @@
           {% for column in columns %}
           <td class="px-3 py-2">
             {% if column in row.current %}
-            <div class="break-all text-fg-muted">Current: {{ 'Empty' if row.current[column] is none or row.current[column] == '' else row.current[column] }}</div>
-            <div class="break-all">Submitted: {{ row.cells[loop.index0] or 'Empty' }}</div>
+            <div class="break-all text-fg-muted">{{ gettext('Current: %(value)s', value=gettext('Empty') if row.current[column] is none or row.current[column] == '' else row.current[column]) }}</div>
+            <div class="break-all">{{ gettext('Submitted: %(value)s', value=row.cells[loop.index0] or gettext('Empty')) }}</div>
             {% else %}
             <span class="break-all">{{ row.cells[loop.index0] }}</span>
             {% endif %}
@@ -61,19 +61,19 @@
 {% if payload %}
 <form method="post" enctype="multipart/form-data" action="{{ import_url }}confirm{{ mode_query }}" class="flex flex-wrap items-center gap-2">
   <input type="hidden" name="csv" value="{{ payload }}">
-  {{ m.button(('Update ' if update else 'Import ') ~ rows|length ~ (' record' if rows|length == 1 else ' records'), 'primary', type='submit') }}
-  {{ m.button('Choose another file', 'ghost', href=import_url ~ 'upload' ~ mode_query) }}
-  {{ m.button('Cancel', 'ghost', href=list_url) }}
+  {{ m.button(ngettext('Update %(num)s record', 'Update %(num)s records', rows|length) if update else ngettext('Import %(num)s record', 'Import %(num)s records', rows|length), 'primary', type='submit') }}
+  {{ m.button(gettext('Choose another file'), 'ghost', href=import_url ~ 'upload' ~ mode_query) }}
+  {{ m.button(gettext('Cancel'), 'ghost', href=list_url) }}
 </form>
 {% else %}
 <form method="post" enctype="multipart/form-data" action="{{ import_url }}upload{{ mode_query }}" class="max-w-[720px] rounded-lg border border-border bg-surface p-4">
-  <label for="import-csv" class="block text-sm font-medium">CSV file</label>
-  <p id="import-help" class="mt-2 text-sm text-fg-muted">{% if update %}Match records by {{ view.import_match_fields|join(', ') }}. Include the columns you want to update. {% else %}Use the template’s column names. {% endif %}Up to {{ max_rows }} records and 1 MiB per file.</p>
+  <label for="import-csv" class="block text-sm font-medium">{{ gettext('CSV file') }}</label>
+  <p id="import-help" class="mt-2 text-sm text-fg-muted">{% if update %}{{ gettext('Match records by %(fields)s. Include the columns you want to update.', fields=view.import_match_fields|join(', ')) }} {% else %}{{ gettext('Use the template’s column names.') }} {% endif %}{{ gettext('Up to %(limit)s records and 1 MiB per file.', limit=max_rows|hx_display_value) }}</p>
   <input type="file" id="import-csv" name="csv" accept=".csv,text/csv" required aria-describedby="import-help" class="mt-2 block w-full rounded-md border border-input p-2 text-sm">
   <div class="mt-4 flex flex-wrap items-center gap-2">
-    {{ m.button('Preview ' ~ ('updates' if update else 'import'), 'primary', type='submit') }}
-    {{ m.button('Download template', 'secondary', icon='download', href=import_url ~ 'template' ~ mode_query) }}
-    {{ m.button('Cancel', 'ghost', href=list_url) }}
+    {{ m.button(gettext('Preview updates') if update else gettext('Preview import'), 'primary', type='submit') }}
+    {{ m.button(gettext('Download template'), 'secondary', icon='download', href=import_url ~ 'template' ~ mode_query) }}
+    {{ m.button(gettext('Cancel'), 'ghost', href=list_url) }}
   </div>
 </form>
 {% endif %}

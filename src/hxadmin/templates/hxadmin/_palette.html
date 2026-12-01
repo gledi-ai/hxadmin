@@ -1,8 +1,8 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% set ns = namespace(i=0) %}
 {% if go_to %}
-<div role="group" aria-label="Go to" class="p-1">
-  {{ m.menu_label("Go to") }}
+<div role="group" aria-label="{{ gettext('Go to') }}" class="p-1">
+  {{ m.menu_label(gettext("Go to")) }}
   {% for item in go_to %}
   <a id="palette-option-{{ ns.i }}" role="option" href="{{ item.url }}"
      class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-fg outline-none aria-selected:bg-surface-2">
@@ -28,5 +28,5 @@
 </div>
 {% endfor %}
 {% if not go_to and not records %}
-{{ m.empty_state('search', 'No results', 'Try a different search.', bordered=False) }}
+{{ m.empty_state('search', gettext('No results'), gettext('Try a different search.'), bordered=False) }}
 {% endif %}

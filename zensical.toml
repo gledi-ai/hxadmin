@@ -18,5 +18,6 @@ nav = [
   { "Export" = "export.md" },
   { "CSV import" = "import.md" },
   { "Templates and theming" = "templates.md" },
+  { "Localization" = "localization.md" },
   { "Auth and sessions" = "auth.md" },
 ]

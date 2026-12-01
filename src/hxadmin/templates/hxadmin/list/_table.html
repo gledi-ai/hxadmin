@@ -1,6 +1,6 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% macro select_all(which, root, scope) -%}
-<input type="checkbox" aria-label="Select all" data-select-all="{{ which }}" data-select-scope="{{ scope }}" x-effect="$el.indeterminate = count > 0 && count < total; $el.checked = total > 0 && count === total" @change="$el.closest('{{ root }}').querySelectorAll($el.dataset.selectScope).forEach((c) => { c.checked = $el.checked; c.dispatchEvent(new Event('change', {bubbles: true})); })">
+<input type="checkbox" aria-label="{{ gettext('Select all') }}" data-select-all="{{ which }}" data-select-scope="{{ scope }}" x-effect="$el.indeterminate = count > 0 && count < total; $el.checked = total > 0 && count === total" @change="$el.closest('{{ root }}').querySelectorAll($el.dataset.selectScope).forEach((c) => { c.checked = $el.checked; c.dispatchEvent(new Event('change', {bubbles: true})); })">
 {%- endmacro %}
 {% set params = result.params %}
 {% set hx = 'hx-target="closest .hx-list"' ~ (' hx-push-url="true"' if push_url else '') %}
@@ -10,7 +10,7 @@
 {% set actions = view.allows_operation(request, 'edit') or view.allows_operation(request, 'delete') or row_actions %}
 {% if related_create_url %}
 <div class="mb-3 flex justify-end">
-  {{ m.button('Add ' ~ view.name|lower, 'primary', icon='plus', href=related_create_url, attrs={'hx-get': related_create_url, 'hx-target': 'closest .hx-list'}) }}
+  {{ m.button(gettext('Add %(model)s', model=view.name|lower), 'primary', icon='plus', href=related_create_url, attrs={'hx-get': related_create_url, 'hx-target': 'closest .hx-list'}) }}
 </div>
 {% endif %}
 {% if filters is defined and htmx %}
@@ -31,9 +31,9 @@
 {% if result.total == 0 %}
 {% set filtered = params.q or params.filters %}
 {% if filtered %}
-{{ m.empty_state('inbox', 'No ' ~ view.name_plural|lower ~ ' match these filters', action=m.button('Reset filters', 'secondary', href=base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
+{{ m.empty_state('inbox', gettext('No %(models)s match these filters', models=view.name_plural|lower), action=m.button(gettext('Reset filters'), 'secondary', href=base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
 {% else %}
-{{ m.empty_state('inbox', 'No ' ~ view.name_plural|lower ~ ' yet', action=m.button('New ' ~ view.name|lower, 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) if push_url and view.allows_operation(request, 'create') else none, class='bg-surface') }}
+{{ m.empty_state('inbox', gettext('No %(models)s yet', models=view.name_plural|lower), action=m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) if push_url and view.allows_operation(request, 'create') else none, class='bg-surface') }}
 {% endif %}
 {% else %}
 <div class="space-y-2 sm:hidden">
@@ -50,7 +50,7 @@
   <div class="rounded-lg border border-border bg-surface p-3 has-checked:border-accent/50 has-checked:bg-accent-soft/40">
     <div class="flex items-start gap-3">
       {% if selectable %}
-      <input type="checkbox" id="pk-mobile-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="wide" aria-label="Select {{ view.display(obj) }}" class="mt-1">
+      <input type="checkbox" id="pk-mobile-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="wide" aria-label="{{ gettext('Select %(record)s', record=view.display(obj)) }}" class="mt-1">
       {% endif %}
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
@@ -101,7 +101,7 @@
     <tbody class="divide-y divide-border">
       {% for obj in result.rows %}
       <tr class="hover:bg-surface-2 has-checked:bg-accent-soft/40">
-        {% if selectable %}<td class="px-3 py-2"><input type="checkbox" id="pk-desktop-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="!wide" aria-label="Select {{ view.display(obj) }}"></td>{% endif %}
+        {% if selectable %}<td class="px-3 py-2"><input type="checkbox" id="pk-desktop-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="!wide" aria-label="{{ gettext('Select %(record)s', record=view.display(obj)) }}"></td>{% endif %}
         {% for field in view.list_fields %}
         <td class="px-3 py-2{{ '' if field.name == view.stretch_name else ' whitespace-nowrap' }}{{ ' text-right tabular-nums' if field.kind in ('int', 'float', 'decimal') else '' }}">{% if field.name == view.link_name and view.allows_operation(request, 'view') %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>{% else %}{{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}{% endif %}</td>
         {% endfor %}

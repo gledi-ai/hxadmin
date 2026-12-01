@@ -6,5 +6,5 @@
   {% endfor %}
 </ul>
 {% else %}
-<p class="px-3 py-1.5 text-sm text-fg-muted">No matches{% if q %} for “{{ q }}”{% endif %}.</p>
+<p class="px-3 py-1.5 text-sm text-fg-muted">{{ gettext("No matches for “%(query)s”.", query=q) if q else gettext("No matches.") }}</p>
 {% endif %}

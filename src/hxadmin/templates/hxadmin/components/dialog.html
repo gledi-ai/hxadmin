@@ -51,7 +51,7 @@
     </div>
     {{- caller() if caller }}
     {%- if dismissible %}
-    {{ _icon_button("x", "Close", size="sm", class="absolute right-3 top-3", attrs={"@click": close}) }}
+    {{ _icon_button("x", gettext("Close"), size="sm", class="absolute right-3 top-3", attrs={"@click": close}) }}
     {%- endif %}
   </div>
 </div>

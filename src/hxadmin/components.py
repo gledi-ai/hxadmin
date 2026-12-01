@@ -3,10 +3,18 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date, datetime, time
+from decimal import Decimal, localcontext
+from functools import cache
 from typing import Any
 
+from babel import Locale
+from babel.dates import format_date, format_datetime, format_time
+from babel.numbers import format_decimal
 from jinja2 import Undefined
 from markupsafe import escape
+
+from hxadmin.i18n import SUPPORTED_LOCALES, current_locale, gettext, use_locale
 
 _NAME = re.compile(r"[@:A-Za-z_][\w.:@-]*")
 
@@ -71,4 +79,53 @@ DATE_FORMATS: Mapping[str, str] = {
 
 def date_format(kind: str) -> str:
     """Air Datepicker format for a date input of `kind`; lower-cased, its placeholder."""
-    return pick(DATE_FORMATS, kind, "date kind")
+    pattern = pick(DATE_FORMATS, kind, "date kind")
+    return pattern.replace("MM/dd", "dd/MM") if current_locale() == "fr" else pattern
+
+
+@cache
+def date_picker_locales() -> dict[str, dict[str, Any]]:
+    locales = {}
+    for language in SUPPORTED_LOCALES:
+        data = Locale.parse(language)
+        days = (6, 0, 1, 2, 3, 4, 5)
+        with use_locale(language):
+            locales[language] = {
+                "days": [data.days["format"]["wide"][day] for day in days],
+                "daysShort": [data.days["format"]["abbreviated"][day] for day in days],
+                "daysMin": [data.days["format"]["short"][day] for day in days],
+                "months": [data.months["stand-alone"]["wide"][month] for month in range(1, 13)],
+                "monthsShort": [
+                    data.months["stand-alone"]["abbreviated"][month] for month in range(1, 13)
+                ],
+                "today": gettext("Today"),
+                "clear": gettext("Clear"),
+                "firstDay": 1 if language == "fr" else 0,
+            }
+    return locales
+
+
+def display_value(value: Any) -> Any:
+    """Format typed values for display. Keep the original English presentation."""
+    locale = current_locale()
+    if locale == "en":
+        if isinstance(value, datetime):
+            return value.isoformat(" ", "minutes")
+        if isinstance(value, date | time):
+            return value.isoformat()
+    elif isinstance(value, datetime):
+        return format_datetime(value, "short", locale=locale)
+    elif isinstance(value, date):
+        return format_date(value, "short", locale=locale)
+    elif isinstance(value, time):
+        return format_time(value, "medium", locale=locale)
+    elif isinstance(value, int | float | Decimal) and not isinstance(value, bool):
+        number = Decimal(str(value))
+        if number.is_finite():
+            parts = number.as_tuple()
+            scale = max(0, -int(parts.exponent)) if isinstance(value, Decimal) else 0
+            pattern = "#,##0" + ("." + "0" * scale if scale else "")
+            with localcontext() as context:
+                context.prec = max(context.prec, len(parts.digits), number.adjusted() + 1) + 3
+                return format_decimal(number, pattern, locale=locale, decimal_quantization=False)
+    return value

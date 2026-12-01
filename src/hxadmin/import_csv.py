@@ -24,6 +24,7 @@ from hxadmin.forms import (
     csv_column_raw,
     validate,
 )
+from hxadmin.i18n import gettext as _
 from hxadmin.pk import pk_string_for
 from hxadmin.query import with_relations
 
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
 MAX_ROWS = 500
 MAX_BYTES = 1024 * 1024
 MAX_ENCODED_BYTES = 4 * ((MAX_BYTES + 2) // 3)
-SIZE_ERROR = "Choose a CSV file that is 1 MiB or smaller."
 
 
 class CsvImportError(ValueError):
@@ -58,7 +58,7 @@ def template_bytes(columns: Sequence[str]) -> bytes:
 async def import_payload(request: Request, *, confirm: bool) -> bytes:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
     if content_type != "multipart/form-data":
-        raise CsvImportError("Choose a CSV file to import.")
+        raise CsvImportError(_("Choose a CSV file to import."))
 
     limit = (MAX_ENCODED_BYTES if confirm else MAX_BYTES) + 4096
 
@@ -67,7 +67,7 @@ async def import_payload(request: Request, *, confirm: bool) -> bytes:
         async for chunk in request.stream():
             size += len(chunk)
             if size > limit:
-                raise CsvImportError(SIZE_ERROR)
+                raise CsvImportError(_("Choose a CSV file that is 1 MiB or smaller."))
             yield chunk
 
     parser = MultiPartParser(
@@ -80,23 +80,23 @@ async def import_payload(request: Request, *, confirm: bool) -> bytes:
     try:
         form = await parser.parse()
     except MultiPartException as exc:
-        raise CsvImportError("The upload could not be read.") from exc
+        raise CsvImportError(_("The upload could not be read.")) from exc
     try:
         payload = form.get("csv")
         if confirm and isinstance(payload, str):
             try:
                 data = b64decode(payload, validate=True)
             except ValueError as exc:
-                raise CsvImportError("Upload the file again to preview it.") from exc
+                raise CsvImportError(_("Upload the file again to preview it.")) from exc
         elif not confirm and isinstance(payload, UploadFile):
             data = await payload.read(MAX_BYTES + 1)
         else:
-            raise CsvImportError("Choose a CSV file to import.")
+            raise CsvImportError(_("Choose a CSV file to import."))
     finally:
         await form.close()
 
     if len(data) > MAX_BYTES:
-        raise CsvImportError(SIZE_ERROR)
+        raise CsvImportError(_("Choose a CSV file that is 1 MiB or smaller."))
     return data
 
 
@@ -110,7 +110,9 @@ def _validate_row(
     update: bool,
 ) -> CsvRow:
     if len(cells) != len(columns):
-        return CsvRow(line, cells, {}, FormErrors(form=f"Expected {len(columns)} columns."))
+        return CsvRow(
+            line, cells, {}, FormErrors(form=_("Expected %(count)s columns.", count=len(columns)))
+        )
     raw: dict[str, Any] = {}
     by_name = dict(zip(columns, cells, strict=True))
     for field in fields:
@@ -131,25 +133,25 @@ def parse_import(
     try:
         source = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise CsvImportError("Save the CSV file as UTF-8 and upload it again.") from exc
+        raise CsvImportError(_("Save the CSV file as UTF-8 and upload it again.")) from exc
     reader = csv.reader(io.StringIO(source, newline=""), strict=True)
     try:
         columns = next(reader, [])
         if not columns:
-            raise CsvImportError("The CSV file needs a header row.")
+            raise CsvImportError(_("The CSV file needs a header row."))
         if len(set(columns)) != len(columns):
-            raise CsvImportError("The header contains duplicate columns.")
+            raise CsvImportError(_("The header contains duplicate columns."))
         fields = (
             (*view.import_key_fields, *view.import_update_fields) if update else view.import_fields
         )
         if set(columns).difference(f.name for f in fields):
             raise CsvImportError(
-                "The header contains unknown columns. Use the template's field names."
+                _("The header contains unknown columns. Use the template's field names.")
             )
         if update:
             required = [name for name in view.import_match_fields if name not in columns]
             if not required and set(columns) == set(view.import_match_fields):
-                raise CsvImportError("Include at least one column to update.")
+                raise CsvImportError(_("Include at least one column to update."))
             schema = build_schema(view.model, [f for f in fields if f.name in columns])
         else:
             schema = view.import_schema
@@ -159,7 +161,9 @@ def parse_import(
                 if info.is_required() and name not in columns
             ]
         if required:
-            raise CsvImportError(f"Missing required columns: {', '.join(required)}.")
+            raise CsvImportError(
+                _("Missing required columns: %(columns)s.", columns=", ".join(required))
+            )
 
         rows: list[CsvRow] = []
         while True:
@@ -170,12 +174,14 @@ def parse_import(
             if not cells:
                 continue
             if len(rows) >= MAX_ROWS:
-                raise CsvImportError(f"Import up to {MAX_ROWS} records at a time.")
+                raise CsvImportError(_("Import up to %(limit)s records at a time.", limit=MAX_ROWS))
             rows.append(_validate_row(columns, cells, line, fields, schema, update=update))
     except csv.Error as exc:
-        raise CsvImportError(f"The CSV could not be read near line {reader.line_num}.") from exc
+        raise CsvImportError(
+            _("The CSV could not be read near line %(line)s.", line=reader.line_num)
+        ) from exc
     if not rows:
-        raise CsvImportError("Add at least one record below the header.")
+        raise CsvImportError(_("Add at least one record below the header."))
     return columns, rows
 
 
@@ -202,13 +208,13 @@ async def update_target(
         stmt = with_relations(stmt, view.model, fields)
     matches = (await session.scalars(stmt)).unique().fetchmany(2)
     if not matches:
-        raise FormError("No accessible record matches this row.")
+        raise FormError(_("No accessible record matches this row."))
     if len(matches) > 1:
-        raise FormError("More than one record matches this row.")
+        raise FormError(_("More than one record matches this row."))
     obj = matches[0]
     pk = view.pk_of(obj)
     if pk in seen:
-        raise FormError("This record is already listed in the CSV.")
+        raise FormError(_("This record is already listed in the CSV."))
     seen.add(pk)
     return obj
 

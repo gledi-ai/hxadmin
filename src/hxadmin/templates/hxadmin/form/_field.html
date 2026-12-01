@@ -12,7 +12,7 @@
   <div class="mt-1 flex flex-wrap items-center gap-2 text-sm">
     <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_file/' ~ field.name) }}" class="break-all text-accent hover:underline">{{ value.rsplit('/', 1)[-1] }}</a>
     {% if field.nullable %}
-    <label class="flex items-center gap-1"><input type="checkbox" name="{{ field_prefix|default('') }}_hx_remove.{{ field.name }}"> Remove existing file</label>
+    <label class="flex items-center gap-1"><input type="checkbox" name="{{ field_prefix|default('') }}_hx_remove.{{ field.name }}"> {{ gettext('Remove existing file') }}</label>
     {% endif %}
   </div>
   {% endif %}
@@ -41,14 +41,14 @@
         <span class="inline-flex items-center gap-1 rounded-md bg-surface-2 px-2 py-0.5 text-sm">
           <span x-text="s.label"></span>
           <input type="hidden" :name="name" :value="s.pk">
-          <button type="button" @click="remove(s.pk)" class="text-fg-muted hover:text-fg" aria-label="Remove">&times;</button>
+          <button type="button" @click="remove(s.pk)" class="text-fg-muted hover:text-fg" aria-label="{{ gettext('Remove') }}">&times;</button>
         </span>
       </template>
       <input type="hidden" :name="name" value="" :disabled="selected.length > 0">
       <input id="{{ control_id }}" type="text" name="q" autocomplete="off" role="combobox" {% if error %}aria-invalid="true"{% endif %}
              x-model="query" @focus="open = true" :aria-expanded="open"
              hx-get="{{ lookup_url }}" hx-trigger="input changed delay:300ms, focus once" hx-target="next .combobox-options"
-             placeholder="Search {{ field.target.__name__|lower }}…"
+             placeholder="{{ gettext('Search %(model)s…', model=field.target.__name__|lower) }}"
              class="min-w-32 flex-1 bg-transparent py-0.5 text-sm focus:outline-none">
     </div>
     {% else %}
@@ -58,9 +58,9 @@
       <input id="{{ control_id }}" type="text" name="q" autocomplete="off" role="combobox" {% if error %}aria-invalid="true"{% endif %}
              x-show="open || !selected.length" x-model="query" @focus="open = true" :aria-expanded="open"
              hx-get="{{ lookup_url }}" hx-trigger="input changed delay:300ms, focus once" hx-target="next .combobox-options"
-             placeholder="Search {{ field.target.__name__|lower }}…"
+             placeholder="{{ gettext('Search %(model)s…', model=field.target.__name__|lower) }}"
              class="min-w-0 flex-1 bg-transparent py-1.5 text-sm focus:outline-none">
-      <button type="button" x-show="selected.length" x-cloak tabindex="-1" @click="remove(selected[0].pk)" class="text-fg-muted hover:text-fg" aria-label="Clear">{{ m.icon('x', 'size-3.5') }}</button>
+      <button type="button" x-show="selected.length" x-cloak tabindex="-1" @click="remove(selected[0].pk)" class="text-fg-muted hover:text-fg" aria-label="{{ gettext('Clear') }}">{{ m.icon('x', 'size-3.5') }}</button>
       {{ m.icon('chevron-down', 'size-3.5 shrink-0 text-fg-muted') }}
     </div>
     {% endif %}

@@ -16,6 +16,7 @@ from starlette.requests import Request
 
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.forms import FormErrors, build_schema, initial_values, parse_form, validate
+from hxadmin.i18n import gettext
 from hxadmin.query import with_relations
 
 if TYPE_CHECKING:
@@ -177,7 +178,7 @@ def parse_inlines(
             raise HTTPException(status.HTTP_403_FORBIDDEN)
         if len(form.getlist(marker)) != 1:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT, "Submit each related row only once."
+                status.HTTP_422_UNPROCESSABLE_CONTENT, gettext("Submit each related row only once.")
             )
         if key == "new" and group.can_create:
             row = group.new_row(admin, marker)
@@ -190,7 +191,8 @@ def parse_inlines(
             identity = (group.view.model, pk)
             if identity in seen:
                 raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT, "Submit each related record only once."
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    gettext("Submit each related record only once."),
                 )
             seen.add(identity)
             row.marker = marker

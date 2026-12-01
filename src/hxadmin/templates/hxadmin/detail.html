@@ -1,7 +1,7 @@
 {% extends "hxadmin/layout.html" %}
 {% import "hxadmin/_macros.html" as m with context %}
 {% block title %}{{ view.display(obj) }} · {{ admin.title }}{% endblock %}
-{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">Dashboard</a> / <a href="{{ admin.url(request, '/' ~ view.identity ~ '/') }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
+{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a> / <a href="{{ admin.url(request, '/' ~ view.identity ~ '/') }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
 {% block content %}
 <div id="detail">
   {% include "hxadmin/detail/_panel.html" %}

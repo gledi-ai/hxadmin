@@ -1,7 +1,8 @@
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,9 +25,19 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute
 
 from hxadmin.audit import AuditLog
-from hxadmin.components import date_format, html_attrs, pick
+from hxadmin.components import date_format, date_picker_locales, display_value, html_attrs, pick
 from hxadmin.deps import AuthDependency, SessionDependency
 from hxadmin.fields import default_widget, field_widget, field_width
+from hxadmin.i18n import (
+    SUPPORTED_LOCALES,
+    browser_locale,
+    current_locale,
+    gettext,
+    match_locale,
+    ngettext,
+    normalize_locale,
+    use_locale,
+)
 from hxadmin.icons import check_icon, icon
 from hxadmin.nav import build_nav
 from hxadmin.origin import is_cross_origin, normalize_origin
@@ -67,6 +78,7 @@ def _method_not_allowed(allowed: Sequence[str]) -> Callable[[], Awaitable[Respon
 class HxAdmin:
     current_user: Callable[..., Awaitable[Any]]
     current_session: Callable[..., Awaitable[AsyncSession]]
+    _localized_user: Callable[..., AsyncIterator[None]]
     _page_slot: int
 
     def __init__(
@@ -84,7 +96,15 @@ class HxAdmin:
         trusted_origins: Sequence[str] = (),
         audit_table: Table | None = None,
         audit_actor: Callable[[Any], str] | None = None,
+        default_locale: str = "en",
+        locale_resolver: Callable[[Request], str | None] | None = None,
     ) -> None:
+        self.default_locale = normalize_locale(default_locale)
+        if self.default_locale not in SUPPORTED_LOCALES:
+            raise ValueError(
+                f"Unsupported default locale {default_locale!r}; use {SUPPORTED_LOCALES}"
+            )
+        self._locale_resolver = locale_resolver
         if (audit_table is None) != (audit_actor is None):
             raise ValueError("audit_table and audit_actor must be configured together")
         self._audit = (
@@ -124,8 +144,15 @@ class HxAdmin:
         if templates_dir is not None:
             loaders.append(FileSystemLoader(str(templates_dir)))
         loaders.append(PackageLoader("hxadmin", "templates"))
-        env = Environment(loader=ChoiceLoader(loaders), autoescape=select_autoescape(["html"]))
+        env = Environment(
+            loader=ChoiceLoader(loaders),
+            autoescape=select_autoescape(["html"]),
+            extensions=["jinja2.ext.i18n"],
+        )
+        # Jinja adds these methods when the i18n extension is loaded.
+        cast(Any, env).install_gettext_callables(gettext, ngettext, newstyle=True)
         env.filters["json_pretty"] = json_pretty
+        env.filters["hx_display_value"] = display_value
         env_globals = cast(dict[str, Any], env.globals)
         env_globals["default_widget"] = default_widget
         env_globals["field_widget"] = field_widget
@@ -134,6 +161,8 @@ class HxAdmin:
         env_globals["hx_attrs"] = html_attrs
         env_globals["hx_pick"] = pick
         env_globals["hx_date_format"] = date_format
+        env_globals["hx_date_picker_locales"] = date_picker_locales
+        env_globals["hx_locale"] = current_locale
         env_globals["hx_user_label"] = user_label
         env_globals["hx_user_initials"] = user_initials
         return env
@@ -154,7 +183,8 @@ class HxAdmin:
                     request.headers.get("sec-fetch-site"),
                 )
                 raise StarletteHTTPException(
-                    status.HTTP_403_FORBIDDEN, "Cross-origin request blocked."
+                    status.HTTP_403_FORBIDDEN,
+                    self._translate(request, "Cross-origin request blocked."),
                 )
             return user
 
@@ -163,8 +193,34 @@ class HxAdmin:
         ) -> AsyncSession:
             return session_
 
+        async def localized_user(
+            request: Request, _: Any = Depends(current_user)
+        ) -> AsyncIterator[None]:
+            with use_locale(self.get_locale(request)):
+                yield
+
         self.current_user = current_user
         self.current_session = current_session
+        self._localized_user = localized_user
+
+    def get_locale(self, request: Request) -> str:
+        """Resolve and cache the locale for the current request."""
+        cached = getattr(request.state, "hxadmin_locale", None)
+        if isinstance(cached, str):
+            return cached
+        header = ",".join(request.headers.getlist("accept-language"))
+        locale = browser_locale(header) or self.default_locale
+        request.state.hxadmin_locale = locale
+        if self._locale_resolver is not None:
+            preferred = self._locale_resolver(request)
+            if preferred is not None:
+                locale = match_locale(preferred) or locale
+                request.state.hxadmin_locale = locale
+        return locale
+
+    def _translate(self, request: Request, message: str) -> str:
+        with use_locale(self.get_locale(request)):
+            return gettext(message)
 
     def _install_routes(self) -> None:
         from hxadmin.routes import build_router
@@ -187,19 +243,32 @@ class HxAdmin:
                     status_code=status.HTTP_200_OK, headers={"HX-Redirect": self.login_url}
                 )
             return RedirectResponse(self.login_url, status_code=status.HTTP_303_SEE_OTHER)
+        detail: Any = exc.detail
+        if exc.status_code in HTTPStatus and detail == HTTPStatus(exc.status_code).phrase:
+            with use_locale(self.get_locale(request)):
+                detail = {
+                    HTTPStatus.BAD_REQUEST: gettext("Bad Request"),
+                    HTTPStatus.UNAUTHORIZED: gettext("Unauthorized"),
+                    HTTPStatus.FORBIDDEN: gettext("Forbidden"),
+                    HTTPStatus.NOT_FOUND: gettext("Not Found"),
+                    HTTPStatus.METHOD_NOT_ALLOWED: gettext("Method Not Allowed"),
+                    HTTPStatus.CONFLICT: gettext("Conflict"),
+                }.get(HTTPStatus(exc.status_code), detail)
         if htmx:
-            # FastAPI's HTTPException subclass allows a non-str detail.
-            detail: Any = exc.detail
             toast = Toast(str(detail), "error")
             response: Response = Response(
                 status_code=exc.status_code,
-                headers={"HX-Trigger": hx_trigger(toast), "HX-Reswap": "none"},
+                headers={
+                    "HX-Trigger": hx_trigger(toast),
+                    "HX-Reswap": "none",
+                    "Content-Language": self.get_locale(request),
+                },
             )
         else:
             response = self.render(
                 request,
                 "hxadmin/error.html",
-                {"status_code": exc.status_code, "detail": exc.detail},
+                {"status_code": exc.status_code, "detail": detail},
                 status_code=exc.status_code,
             )
         response.headers.update(exc.headers or {})
@@ -207,11 +276,15 @@ class HxAdmin:
 
     async def _handle_server_error(self, request: Request, exc: Exception) -> Response:
         """An error toast for htmx, else the error page; Starlette still re-raises `exc`."""
-        detail = "Something went wrong."
+        detail = self._translate(request, "Something went wrong.")
         if request.headers.get("HX-Request") == "true":
             return Response(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                headers={"HX-Trigger": hx_trigger(Toast(detail, "error")), "HX-Reswap": "none"},
+                headers={
+                    "HX-Trigger": hx_trigger(Toast(detail, "error")),
+                    "HX-Reswap": "none",
+                    "Content-Language": self.get_locale(request),
+                },
             )
         return self.render(
             request,
@@ -283,7 +356,7 @@ class HxAdmin:
                 PageEndpoint(self, page, handler),
                 methods=list(methods),
                 name=name or getattr(handler, "__name__", page.path),
-                dependencies=[Depends(self.current_user)],
+                dependencies=[Depends(self._localized_user)],
                 response_model=None,
                 include_in_schema=False,
             )
@@ -312,7 +385,7 @@ class HxAdmin:
             path,
             _method_not_allowed(sorted(allowed)),
             methods=other,
-            dependencies=[Depends(self.current_user)],
+            dependencies=[Depends(self._localized_user)],
             include_in_schema=False,
         )
         route = routes.pop()
@@ -391,13 +464,24 @@ class HxAdmin:
         }
         if context:
             full_context.update(context)
-        html = self.templates.get_template(template).render(full_context)
-        response = HTMLResponse(html, status_code=status_code)
+        response = self._render_template(request, template, full_context, status_code=status_code)
         if consume:
             response.delete_cookie(
                 FLASH_COOKIE, path=self.url(request, "/"), httponly=True, samesite="lax"
             )
         return response
+
+    def _render_template(
+        self, request: Request, template: str, context: Mapping[str, Any], *, status_code: int
+    ) -> HTMLResponse:
+        locale = self.get_locale(request)
+        with use_locale(locale):
+            html = self.templates.get_template(template).render(context)
+        return HTMLResponse(
+            html,
+            status_code=status_code,
+            headers={"Content-Language": locale, "Vary": "Accept-Language"},
+        )
 
     def render_login(
         self,
@@ -405,7 +489,7 @@ class HxAdmin:
         *,
         error: str | None = None,
         username: str = "",
-        username_label: str = "E-mail",
+        username_label: str | None = None,
         note: str | None = None,
         action: str | None = None,
         status_code: int = status.HTTP_200_OK,
@@ -427,8 +511,11 @@ class HxAdmin:
             "action": action if action is not None else request.url.path,
             "error": error,
             "username": username,
-            "username_label": username_label,
+            "username_label": (
+                self._translate(request, "E-mail") if username_label is None else username_label
+            ),
             "note": note,
         }
-        html = self.templates.get_template("hxadmin/login.html").render(context)
-        return HTMLResponse(html, status_code=status_code)
+        return self._render_template(
+            request, "hxadmin/login.html", context, status_code=status_code
+        )

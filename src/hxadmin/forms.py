@@ -16,6 +16,8 @@ from starlette.datastructures import FormData
 from starlette.requests import Request
 
 from hxadmin.fields import ExtraField, Field, FieldKind, FileField, FormControl, RelationField
+from hxadmin.i18n import current_locale
+from hxadmin.i18n import gettext as _
 from hxadmin.pk import fetch_by_pks, pk_string_for
 
 if TYPE_CHECKING:
@@ -135,7 +137,6 @@ class FormErrors:
 
 
 _REQUIRED_TYPES = frozenset({"missing", "string_too_short"})
-_REQUIRED_MESSAGE = "This field is required."
 
 
 def _single(form: FormData, name: str) -> str | None:
@@ -194,8 +195,47 @@ def csv_column_raw(field_: Field, value: str, raw: dict[str, Any], *, created: b
 
 
 def _message(error: Mapping[str, Any]) -> str:
-    if error["type"] in _REQUIRED_TYPES or error.get("input") in (None, ""):
-        return _REQUIRED_MESSAGE
+    kind = error["type"]
+    if kind in _REQUIRED_TYPES or error.get("input") in (None, ""):
+        return _("This field is required.")
+    if current_locale() != "en":
+        context = error.get("ctx", {})
+        match kind:
+            case "string_too_long":
+                return _("Use at most %(limit)s characters.", limit=context["max_length"])
+            case "greater_than_equal":
+                return _("Enter a value greater than or equal to %(limit)s.", limit=context["ge"])
+            case "less_than_equal":
+                return _("Enter a value less than or equal to %(limit)s.", limit=context["le"])
+            case "int_type" | "int_parsing" | "int_from_float" | "int_parsing_size":
+                return _("Enter a valid integer.")
+            case (
+                "float_type"
+                | "float_parsing"
+                | "finite_number"
+                | "decimal_type"
+                | "decimal_parsing"
+            ):
+                return _("Enter a valid number.")
+            case (
+                "date_type"
+                | "date_parsing"
+                | "date_from_datetime_parsing"
+                | "date_from_datetime_inexact"
+            ):
+                return _("Enter a valid date.")
+            case "datetime_type" | "datetime_parsing" | "datetime_from_date_parsing":
+                return _("Enter a valid date and time.")
+            case "time_type" | "time_parsing":
+                return _("Enter a valid time.")
+            case "json_type" | "json_invalid":
+                return _("Enter valid JSON.")
+            case "uuid_type" | "uuid_parsing":
+                return _("Enter a valid UUID.")
+            case "literal_error" if context.get("expected") == "True":
+                return _("This field is required.")
+            case "enum" | "literal_error":
+                return _("Choose a valid option.")
     return str(error["msg"])
 
 
