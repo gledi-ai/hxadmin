@@ -17,6 +17,11 @@ DEMO_PASSWORD = "demo"  # noqa: S105
 STAFF_EMAIL = "staff@example.com"
 
 
+def preferred_locale(request: Request) -> str | None:
+    user: User | None = getattr(request.state, "hxadmin_user", None)
+    return "fr" if user is not None and user.email == STAFF_EMAIL else None
+
+
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)

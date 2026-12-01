@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
 
 from demos.audit import upgrade_audit_table
-from demos.orm.auth import DEMO_PASSWORD, STAFF_EMAIL, authenticate, current_user
+from demos.orm.auth import DEMO_PASSWORD, STAFF_EMAIL, authenticate, current_user, preferred_locale
 from demos.orm.db import engine, get_session, sessionmaker
 from demos.orm.models import Base, Project, Task, TaskStatus, User
 from demos.orm.seed import seed
@@ -54,6 +54,7 @@ admin = HxAdmin(
     app,
     session=get_session,
     auth=current_user,
+    locale_resolver=preferred_locale,
     title="Todo admin",
     login_url="/login",
     logout_url="/logout",
@@ -62,7 +63,7 @@ admin = HxAdmin(
     audit_actor=lambda user: str(user.id),
 )
 LOGIN_NOTE = (
-    f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access. "
+    f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access in French. "
     f"Password for both is {DEMO_PASSWORD!r}."
 )
 

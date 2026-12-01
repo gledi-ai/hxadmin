@@ -31,3 +31,5 @@ hxadmin uses the first available match.
 `admin.get_locale(request)` returns the locale for the current request. Full pages and htmx fragments use it for built-in labels, validation messages, and feedback. French uses localized dates and numbers in the UI. Date inputs submit ISO values in either language. CSV import and export use the same field names and data formats across locales.
 
 Model names, field labels, custom action messages, and login errors supplied by your application use the text you provide. Use `admin.get_locale(request)` to select your application's translations when building a custom page or action response.
+
+Run `make demo` and sign in at <http://127.0.0.1:8001/admin/> as `staff@example.com` with password `demo` to try French. The ORM demo presets French for this read-only account. Other demo accounts follow the browser preference.
