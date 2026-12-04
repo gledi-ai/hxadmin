@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, inspect, select
@@ -20,8 +22,13 @@ from hxadmin.fields import (
     derive_fields,
 )
 from hxadmin.filters import Filter, resolve_filters
+from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
 from hxadmin.forms import build_schema
 from hxadmin.pk import pk_clauses_for, pk_string_for
+
+if TYPE_CHECKING:
+    from hxadmin.forms import FormErrors
+    from hxadmin.inlines import InlineGroup
 
 type SortDir = Literal["asc", "desc"]
 type BadgeTone = Literal["neutral", "accent", "success", "warning", "danger"]
@@ -54,6 +61,9 @@ class ModelView[T]:
     form_fields: ClassVar[tuple[str | Field | ExtraField | FileField, ...]] = ()
     form_exclude: ClassVar[tuple[str, ...]] = ()
     form_inlines: ClassVar[tuple[str, ...]] = ()
+    form_layout: ClassVar[FormLayout] = ()
+    create_form_layout: ClassVar[FormLayout | None] = None
+    edit_form_layout: ClassVar[FormLayout | None] = None
     can_create: ClassVar[bool] = True
     can_edit: ClassVar[bool] = True
     can_delete: ClassVar[bool] = True
@@ -153,6 +163,13 @@ class ModelView[T]:
                 isinstance(f, RelationField) and f.fk_columns and pk_names.issuperset(f.fk_columns)
             )
         )
+        for option, layout, fields in (
+            ("form_layout", self.form_layout, self.writable_fields),
+            ("create_form_layout", self.create_form_layout, self.writable_fields),
+            ("edit_form_layout", self.edit_form_layout, self.edit_fields),
+        ):
+            if layout:
+                validate_layout(layout, fields, self.form_inlines, f"{owner}.{option}")
         self.create_schema: type[BaseModel] = build_schema(self.model, self.writable_fields)
         mapped_fields = tuple(
             f for f in self.writable_fields if isinstance(f, (Field, RelationField))
@@ -191,6 +208,18 @@ class ModelView[T]:
             return tuple(self.fields[name] for name in names)
         except KeyError as exc:
             raise ValueError(f"{type(self).__name__}: unknown field {exc.args[0]!r}") from None
+
+    def _render_form_layout(
+        self,
+        fields: Sequence[FormControl],
+        inlines: Sequence[InlineGroup],
+        errors: FormErrors,
+        *,
+        created: bool,
+    ) -> tuple[LayoutNode, ...] | None:
+        override = self.create_form_layout if created else self.edit_form_layout
+        layout = self.form_layout if override is None else override
+        return render_layout(layout, fields, inlines, errors) if layout else None
 
     def _resolve_form_fields(self) -> tuple[FormControl, ...]:
         if self.form_fields:

@@ -224,6 +224,9 @@ msgstr "Saisissez une valeur inférieure ou égale à %(limit)s."
 msgid "Enter valid JSON."
 msgstr "Saisissez du JSON valide."
 
+msgid "Error"
+msgstr "Erreur"
+
 #, python-format
 msgid "Error %(code)s"
 msgstr "Erreur %(code)s"

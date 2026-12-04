@@ -1,0 +1,26 @@
+    <section class="mt-4 rounded-lg border border-border bg-surface" aria-labelledby="inline-heading-{{ group.index }}">
+      <div class="flex items-center justify-between gap-2 px-3 py-2">
+        <h2 id="inline-heading-{{ group.index }}" class="text-sm font-semibold">{{ group.label }}</h2>
+        {% if group.can_create %}
+        {{ m.button(gettext('Add %(model)s', model=group.view.name|lower), 'secondary', size='sm', icon='plus', attrs={
+          'hx-get': admin.url(request, '/' ~ view.identity ~ '/_inline/' ~ group.name ~ '/new'),
+          'hx-target': '#inline-drafts-' ~ group.index,
+          'hx-swap': 'beforeend',
+          'hx-disable': 'this'
+        }) }}
+        {% endif %}
+      </div>
+      <div id="inline-drafts-{{ group.index }}">
+        {% for row in group.rows if row.pk is none %}
+        {% include "hxadmin/form/_inline_row.html" %}
+        {% endfor %}
+      </div>
+      <div>
+        {% for row in group.rows if row.pk is not none %}
+        {% include "hxadmin/form/_inline_row.html" %}
+        {% endfor %}
+      </div>
+      {% if group.truncated %}
+      <p class="border-t border-border px-3 py-2 text-xs text-fg-muted">Open the {{ group.view.name_plural }} view to edit additional records.</p>
+      {% endif %}
+    </section>

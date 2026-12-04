@@ -41,7 +41,90 @@
   <script>
     // htmx's settle step copies old attributes onto same-id new elements, clobbering Alpine state.
     htmx.config.defaultSettleDelay = 0;
+    const invalidForms = new WeakSet();
+    document.addEventListener("invalid", function (event) {
+      const form = event.target.form;
+      if (!form?.matches("[data-model-form]") || !form.querySelector("[data-form-layout]")) return;
+      if (invalidForms.has(form)) {
+        if (!event.target.getClientRects().length) event.preventDefault();
+        return;
+      }
+      invalidForms.add(form);
+      queueMicrotask(() => invalidForms.delete(form));
+      for (let parent = event.target.parentElement; parent && parent !== form; parent = parent.parentElement) {
+        if (parent.matches("details")) parent.open = true;
+        if (parent.matches("[data-form-tab-panel]")) {
+          document.getElementById(parent.id.slice(0, -"-panel".length))?.click();
+        }
+      }
+    }, true);
+
+    const pendingFormFiles = new WeakMap();
+    document.addEventListener("htmx:before:swap", function (event) {
+      const ctx = event.detail.ctx;
+      const form = ctx.sourceElement?.closest("[data-model-form]");
+      if (ctx.response?.status !== 422 || !form?.querySelector("[data-form-layout]")) return;
+      // A validation response replaces the file inputs along with the rest of the form.
+      const files = new Map();
+      for (const input of form.querySelectorAll('input[type="file"]:not(:disabled)')) {
+        if (input.files.length) files.set(input.name, input.files);
+      }
+      if (files.size) pendingFormFiles.set(ctx, { action: form.action, files });
+    });
+    document.addEventListener("htmx:after:swap", function (event) {
+      const ctx = event.detail.ctx;
+      const pending = pendingFormFiles.get(ctx);
+      if (!pending) return;
+      pendingFormFiles.delete(ctx);
+      const forms = ctx.target.querySelectorAll("[data-model-form]");
+      for (const form of forms) {
+        if (form.action !== pending.action) continue;
+        for (const input of form.querySelectorAll('input[type="file"]:not(:disabled)')) {
+          if (pending.files.has(input.name)) input.files = pending.files.get(input.name);
+        }
+      }
+    });
     document.addEventListener("alpine:init", function () {
+      Alpine.data("formTabs", function () {
+        return {
+          init: function () {
+            const root = this.$el;
+            const list = root.querySelector(":scope > [role=tablist]");
+            const tabs = Array.from(list.querySelectorAll("[role=tab]"));
+            const panels = Array.from(root.querySelectorAll(":scope > [data-form-tab-panel]"));
+            function select(index) {
+              tabs.forEach(function (tab, position) {
+                const selected = position === index;
+                tab.setAttribute("aria-selected", String(selected));
+                tab.tabIndex = selected ? 0 : -1;
+                panels[position].hidden = !selected;
+              });
+            }
+            tabs.forEach(function (tab, index) {
+              const panel = panels[index];
+              panel.setAttribute("role", "tabpanel");
+              panel.setAttribute("aria-labelledby", tab.id);
+              panel.tabIndex = 0;
+              panel.querySelector(":scope > [data-form-tab-heading]").hidden = true;
+              tab.addEventListener("click", () => select(index));
+              tab.addEventListener("keydown", function (event) {
+                const direction = getComputedStyle(list).direction === "rtl" ? -1 : 1;
+                const next = {
+                  ArrowLeft: (index - direction + tabs.length) % tabs.length,
+                  ArrowRight: (index + direction + tabs.length) % tabs.length,
+                  Home: 0,
+                  End: tabs.length - 1,
+                }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                select(next);
+                tabs[next].focus();
+              });
+            });
+            select(Number(root.dataset.initialTab));
+          },
+        };
+      });
       Alpine.data("theme", function () {
         return {
           mode: localStorage.getItem("hxadmin-theme") || "light",

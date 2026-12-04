@@ -736,9 +736,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     shown[field.name] = await session.run_sync(
                         lambda _, name=field.name: getattr(obj, name)
                     )
+                    removal = f"_hx_remove.{field.name}"
+                    shown[removal] = form.get(removal) == "on"
         for change in changes:
             row = change.row
             row.values.update(await relabel(admin, request, session, row.fields, change.raw))
+            for field in row.fields:
+                if isinstance(field, FileField):
+                    removal = f"_hx_remove.{field.name}"
+                    row.values[removal] = form.get(f"{row.marker}.{removal}") == "on"
         return _render_form(
             request,
             view,

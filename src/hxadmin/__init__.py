@@ -4,6 +4,7 @@ from hxadmin.actions import ActionResult, action
 from hxadmin.admin import HxAdmin
 from hxadmin.audit import define_audit_table
 from hxadmin.fields import ExtraField, Field, FileField, ImageField, RelationField
+from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
 from hxadmin.forms import FormError
 from hxadmin.pages import Page
 from hxadmin.storage import FileStorage, LocalFileStorage
@@ -18,6 +19,11 @@ __all__ = [
     "FileField",
     "FileStorage",
     "FormError",
+    "FormLayout",
+    "FormRow",
+    "FormSection",
+    "FormTab",
+    "FormTabs",
     "HxAdmin",
     "ImageField",
     "LocalFileStorage",

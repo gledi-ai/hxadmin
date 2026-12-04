@@ -29,6 +29,8 @@ class TaskView(ModelView[Task]):
 | `list_filters` | `()` | Filter panel; see [Lists and filters](lists.md) |
 | `form_fields` / `form_exclude` | derived / `()` | See [Forms](forms.md) |
 | `form_inlines` | `()` | One-to-many relationships edited in the [parent form](forms.md#editing-related-records-inline) |
+| `form_layout` | `()` | [Rows, sections and tabs](forms.md#organizing-forms) shared by create and edit |
+| `create_form_layout` / `edit_form_layout` | `None` | Override the shared layout for one operation |
 | `export_formats` / `export_columns` / `export_max_rows` | `()` / list columns / `10_000` | See [Export](export.md) |
 | `import_columns` | `()` | Opt in to [CSV import](import.md) and choose the editable columns |
 | `can_view` / `can_create` / `can_edit` / `can_delete` | `True` | Enable pages and buttons |

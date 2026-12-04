@@ -1,0 +1,69 @@
+{% macro error_indicator(node) %}
+  {% if node.has_errors %}
+  <span class="inline-flex items-center text-danger">
+    {{ m.icon('circle-x', 'size-4') }}<span class="sr-only">{{ gettext('Error') }}</span>
+  </span>
+  {% endif %}
+{% endmacro %}
+
+{% macro render_nodes(nodes, path) %}
+  {% for node in nodes %}
+  {% set node_id = path ~ '-' ~ loop.index %}
+  {% if node.kind in ('grid', 'row') %}
+    {% if node.kind == 'row' %}
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(var(--hx-form-columns),minmax(0,1fr))]" style="--hx-form-columns: {{ node.fields|length }}">
+    {% else %}
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+    {% endif %}
+      {% for field in node.fields %}
+      {% set width = field_width(field) if node.kind == 'grid' else 'column' %}
+      <div class="min-w-0{{ ' sm:col-span-2' if width == 'full' }}" data-field-width="{{ width }}">
+        {% include "hxadmin/form/_field.html" %}
+      </div>
+      {% endfor %}
+    </div>
+  {% elif node.kind == 'inline' %}
+    {% with group = node.inline %}{% include "hxadmin/form/_inline_group.html" %}{% endwith %}
+  {% elif node.kind == 'section' %}
+    {% if node.collapsed is not none %}
+    <details class="rounded-lg border border-border bg-surface"{% if node.has_errors or not node.collapsed %} open{% endif %}>
+      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold">{{ node.label }} {{ error_indicator(node) }}</summary>
+      <div class="space-y-4 px-4 pb-4">{{ render_nodes(node.children, node_id) }}</div>
+    </details>
+    {% else %}
+    <fieldset class="min-w-0 space-y-4 rounded-lg border border-border bg-surface p-4">
+      <legend class="px-1 text-sm font-semibold">{{ node.label }} {{ error_indicator(node) }}</legend>
+      {{ render_nodes(node.children, node_id) }}
+    </fieldset>
+    {% endif %}
+  {% elif node.kind == 'tabs' %}
+    {% set initial = namespace(index=0, found=false) %}
+    {% for tab in node.children %}
+      {% if tab.has_errors and not initial.found %}{% set initial.index = loop.index0 %}{% set initial.found = true %}{% endif %}
+    {% endfor %}
+    <div class="rounded-lg border border-border bg-surface" x-data="formTabs" data-initial-tab="{{ initial.index }}">
+      <div role="tablist" aria-label="{{ node.label }}" x-cloak class="flex flex-wrap gap-1 border-b border-border px-3 pt-2">
+        {% for tab in node.children %}
+        {% set tab_id = node_id ~ '-tab-' ~ loop.index %}
+        <button type="button" role="tab" id="{{ tab_id }}" aria-controls="{{ tab_id }}-panel"
+                aria-selected="{{ 'true' if loop.index0 == initial.index else 'false' }}" tabindex="{{ 0 if loop.index0 == initial.index else -1 }}"
+                class="rounded-t-md border-b-2 border-transparent px-3 py-2 text-sm text-fg-muted hover:text-fg aria-selected:border-accent aria-selected:font-medium aria-selected:text-fg">
+          {{ tab.label }} {{ error_indicator(tab) }}
+        </button>
+        {% endfor %}
+      </div>
+      {% for tab in node.children %}
+      {% set tab_id = node_id ~ '-tab-' ~ loop.index %}
+      <div id="{{ tab_id }}-panel" data-form-tab-panel class="space-y-4 p-4">
+        <h3 data-form-tab-heading class="text-sm font-semibold">{{ tab.label }} {{ error_indicator(tab) }}</h3>
+        {{ render_nodes(tab.children, tab_id) }}
+      </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+  {% endfor %}
+{% endmacro %}
+
+<div data-form-layout class="space-y-4">
+  {{ render_nodes(form_layout, layout_id) }}
+</div>

@@ -20,6 +20,10 @@ from hxadmin import (
     BadgeTone,
     Field,
     FormError,
+    FormRow,
+    FormSection,
+    FormTab,
+    FormTabs,
     HxAdmin,
     ModelOperation,
     ModelView,
@@ -130,6 +134,15 @@ class ProjectView(DemoPermissions, ModelView[Project]):
     model = Project
     related_create = ("tasks",)
     form_inlines = ("tasks",)
+    form_layout = (
+        FormTabs(
+            "Project settings",
+            (
+                FormTab("Overview", (FormRow(("name", "members")), "description")),
+                FormTab("Tasks", ("tasks",)),
+            ),
+        ),
+    )
     category = "Work"
     icon = "folder-kanban"
     list_columns = ("name", "description", "members")
@@ -139,6 +152,11 @@ class ProjectView(DemoPermissions, ModelView[Project]):
 @admin.register
 class TaskView(DemoPermissions, ModelView[Task]):
     model = Task
+    form_layout = (
+        FormSection("Task", ("title", FormRow(("project", "assignee")))),
+        FormSection("Planning", (FormRow(("status", "priority")),)),
+        FormSection("Schedule", ("due_date",), collapsed=True),
+    )
     audit_fields = ("title", "status", "priority", "due_date", "assignee_id")
     category = "Work"
     icon = "list-checks"

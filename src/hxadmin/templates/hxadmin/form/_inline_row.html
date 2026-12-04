@@ -8,7 +8,7 @@
 {% set file_record_pk = row.pk %}
 {% set created = is_new %}
 <div x-data="{ editing: {{ row.active|tojson }} }" class="border-t border-border"
-     {% if focus_new|default(false) %}x-init="$nextTick(() => $refs.fields.querySelector('input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)')?.focus())"{% endif %}>
+     {% if focus_new|default(false) %}x-init="$nextTick(() => Array.from($refs.fields.querySelectorAll('input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)')).find(input => input.getClientRects().length)?.focus())"{% endif %}>
   {% if is_new %}
   <div class="flex items-center justify-between gap-2 bg-surface-2 px-3 py-1">
     <h3 class="text-sm font-medium">{{ gettext('New %(model)s', model=view.name|lower) }}</h3>
@@ -28,11 +28,17 @@
     <legend class="sr-only">{{ gettext('New %(model)s', model=view.name|lower) if is_new else row.label }}</legend>
     <input type="hidden" name="{{ row.marker }}" value="{{ 'new' if is_new else 'edit:' ~ row.pk }}">
     {% if errors.form %}{{ m.alert(errors.form, 'danger', class='mb-4') }}{% endif %}
+    {% set form_layout = view._render_form_layout(row.fields, [], errors, created=created) %}
+    {% if form_layout is not none %}
+    {% set layout_id = fields_id %}
+    {% include "hxadmin/form/_layout.html" %}
+    {% else %}
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {% for field in row.fields %}
       {% set width = field_width(field) %}
       <div class="min-w-0{{ ' sm:col-span-2' if width == 'full' }}">{% include "hxadmin/form/_field.html" %}</div>
       {% endfor %}
     </div>
+    {% endif %}
   </fieldset>
 </div>

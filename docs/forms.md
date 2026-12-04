@@ -44,6 +44,41 @@ Strings arrive stripped of surrounding whitespace. A non-nullable column without
 
 Each field shows its label (with a red `*` when required), the input, the help text and then the error. The Cancel / Save footer sticks to the bottom of the viewport on long forms; the edit page title carries the row's `#pk`.
 
+## Organizing forms
+
+Set `form_layout` on a view to arrange create and edit forms. Layout items refer to fields already selected by `form_fields` or derived from the model. Fields and inline relationships omitted from a layout appear below it in their usual order.
+
+```python
+from hxadmin import FormRow, FormSection, FormTab, FormTabs, ModelView
+
+
+@admin.register
+class ProjectView(ModelView[Project]):
+    model = Project
+    form_fields = ("name", "description", "members")
+    form_inlines = ("tasks",)
+    form_layout = (
+        FormTabs("Project settings", (
+            FormTab("Overview", (
+                FormRow(("name", "members")),
+                "description",
+            )),
+            FormTab("Work", (
+                FormSection("Plan tasks", ("tasks",), collapsed=False),
+            )),
+        )),
+    )
+```
+
+- A field name uses the usual responsive sizing. `FormRow` puts its fields side by side on wider screens and stacks them on narrow screens.
+- `FormSection` groups items under a heading. Pass `collapsed=True` or `collapsed=False` to make it collapsible and set its initial state.
+- `FormTabs` takes an accessible group label and a tuple of `FormTab` items. The arrow keys, Home and End move between tabs. With JavaScript disabled, all panels appear in order.
+- Use an inline relationship's name to place its editor. Inline editors occupy the full width. A child editor uses the child view's layout, with fields bound to the parent omitted.
+
+Use `create_form_layout` or `edit_form_layout` to override the shared layout for one operation. `None` inherits `form_layout`, and `()` uses the default layout. A create-only field such as a manually assigned primary key is automatically omitted from the shared layout on edit. Empty rows, sections and tabs disappear when their inputs are unavailable. Registration rejects unknown or duplicate field placements.
+
+All panels submit together. When validation fails, sections containing errors expand, tab labels mark any errors they contain, and each group selects its first tab with an error. Entered values are redisplayed. File selections are kept when htmx swaps in validation errors for a form using a layout. A full-page submission requires selecting the files again.
+
 ## File and image fields
 
 Add a `FileField` or `ImageField` to `form_fields` to let staff upload one attachment per field. Use a non-primary-key string or text column to hold the storage key. For local storage, use a private directory and a column that can hold at least 133 characters. A nullable column lets staff remove the attachment. A non-nullable column without a default requires a file on create.

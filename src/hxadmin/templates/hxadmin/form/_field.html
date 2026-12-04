@@ -12,7 +12,7 @@
   <div class="mt-1 flex flex-wrap items-center gap-2 text-sm">
     <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_file/' ~ field.name) }}" class="break-all text-accent hover:underline">{{ value.rsplit('/', 1)[-1] }}</a>
     {% if field.nullable %}
-    <label class="flex items-center gap-1"><input type="checkbox" name="{{ field_prefix|default('') }}_hx_remove.{{ field.name }}"> {{ gettext('Remove existing file') }}</label>
+    <label class="flex items-center gap-1"><input type="checkbox" name="{{ field_prefix|default('') }}_hx_remove.{{ field.name }}"{% if values.get('_hx_remove.' ~ field.name) %} checked{% endif %}> {{ gettext('Remove existing file') }}</label>
     {% endif %}
   </div>
   {% endif %}
