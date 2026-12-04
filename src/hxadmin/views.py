@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, Select, inspect, select
+from sqlalchemy import Column, ColumnElement, Select, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import RelationshipDirection
 from starlette.requests import Request
@@ -20,6 +20,7 @@ from hxadmin.fields import (
     ImageField,
     RelationField,
     derive_fields,
+    field_widget,
 )
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
@@ -48,6 +49,7 @@ class ModelView[T]:
     icon: ClassVar[str | None] = None
 
     list_columns: ClassVar[tuple[str, ...]] = ()
+    list_editable: ClassVar[tuple[str, ...]] = ()
     list_relation_links: ClassVar[tuple[str, ...]] = ()
     detail_columns: ClassVar[tuple[str, ...]] = ()
     related_create: ClassVar[tuple[str, ...]] = ()
@@ -182,6 +184,7 @@ class ModelView[T]:
         self.import_fields = self._resolve_import_fields(mapped_fields)
         self.import_key_fields, self.import_update_fields = self._resolve_import_update_fields()
         self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
+        self.list_edit_fields = self._resolve_list_edit_fields()
         self.actions, self._action_attrs = self._collect_actions()
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
         self.bulk_actions = tuple(a for a in self.actions.values() if a.bulk)
@@ -208,6 +211,34 @@ class ModelView[T]:
             return tuple(self.fields[name] for name in names)
         except KeyError as exc:
             raise ValueError(f"{type(self).__name__}: unknown field {exc.args[0]!r}") from None
+
+    def _resolve_list_edit_fields(self) -> dict[str, tuple[Field, type[BaseModel]]]:
+        if not self.list_editable:
+            return {}
+        owner = type(self).__name__
+        if len(set(self.list_editable)) != len(self.list_editable):
+            raise ValueError(f"{owner}: list_editable contains duplicate fields")
+        edit_fields = {field.name: field for field in self.edit_fields}
+        list_names = {field.name for field in self.list_fields}
+        columns = inspect(self.model, raiseerr=True).columns
+        result = {}
+        for name in self.list_editable:
+            field = edit_fields.get(name)
+            column = columns.get(name)
+            if (
+                name not in list_names
+                or not isinstance(field, Field)
+                or field.readonly
+                or not isinstance(column, Column)
+                or column.computed is not None
+                or column.foreign_keys
+                or field.kind not in {"str", "bool", "enum", "int", "float", "decimal"}
+                or field_widget(field)
+                not in {"text", "email", "url", "checkbox", "select", "number"}
+            ):
+                raise ValueError(f"{owner}: {name!r} must be a writable scalar list column")
+            result[name] = field, build_schema(self.model, (field,), nullable_booleans=True)
+        return result
 
     def _render_form_layout(
         self,

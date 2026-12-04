@@ -1319,6 +1319,96 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         obj = await _object(request, session, view, pk, form_relations(fields))
         return await _save(request, session, view, obj, fields, view.edit_schema, created=False)
 
+    @router.api_route("/{identity}/{pk}/_edit/{name}", methods=["GET", "POST"])
+    async def list_edit(
+        request: Request,
+        identity: str,
+        pk: str,
+        name: str,
+        session: Annotated[AsyncSession, Depends(admin.current_session)],
+    ) -> Response:
+        view = _view(admin, request, identity)
+        if not view.allows_operation(request, "edit"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        if name not in view.list_edit_fields:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        field, schema = view.list_edit_fields[name]
+        fields = (field,)
+        obj = await _object(request, session, view, pk)
+        pk = view.pk_of(obj)
+        query = str(request.query_params)
+        suffix = f"?{query}" if query else ""
+        list_url = admin.url(request, f"/{view.identity}/") + suffix
+        action_url = admin.url(request, f"/{view.identity}/{pk}/_edit/{name}") + suffix
+        if request.method == "GET":
+            if not _is_htmx(request):
+                return admin.redirect(request, admin.url(request, f"/{view.identity}/{pk}/edit"))
+            value = await session.run_sync(lambda _: initial_values(admin, view, obj, fields)[name])
+            errors = FormErrors()
+        else:
+            async with request.form() as form:
+                submitted = form.getlist("value")
+            if len(submitted) == 1 and isinstance(submitted[0], str):
+                value = submitted[0]
+                raw = {name: None if value == "" and field.nullable else value}
+                values, errors = validate(schema, raw)
+            else:
+                value, values, errors = "", {}, FormErrors({name: _("This field is required.")})
+            if not errors:
+                before: Snapshot = {}
+                actor_id = None
+                try:
+                    if audit is not None and view.audit_fields:
+                        actor_id = await session.run_sync(
+                            lambda _: audit.actor_id(request.state.hxadmin_user)
+                        )
+                        before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
+                    await apply(admin, request, session, view, obj, values, fields)
+                    with guard_commit(session, operation="a list edit"):
+                        await _run_save_hooks(
+                            request, session, view, obj, fields, values, created=False
+                        )
+                        await session.flush()
+                    await _audit_save(session, view, obj, pk, actor_id, before, created=False)
+                    label = await session.run_sync(lambda _: view.display(obj))
+                    with CancelScope(shield=True):
+                        await session.commit()
+                except (IntegrityError, DataError, FormError) as exc:
+                    await _rollback(request, session)
+                    errors = _save_errors(exc, fields)
+                except Exception:
+                    await _rollback(request, session)
+                    raise
+                else:
+                    done = Toast(_("%(model)s “%(label)s” saved.", model=view.name, label=label))
+                    if not _is_htmx(request):
+                        return admin.redirect(request, list_url, toast=done)
+                    session.expire_all()
+                    await refresh_user(request, session)
+                    context = await _list_context(request, session, view)
+                    response = admin.render(request, "hxadmin/list/_table.html", context)
+                    response.headers.update(
+                        {
+                            "HX-Retarget": "#list",
+                            "HX-Reswap": "innerHTML",
+                            "HX-Trigger": hx_trigger(done),
+                        }
+                    )
+                    return response
+
+        return admin.render(
+            request,
+            "hxadmin/list/_edit_field.html",
+            {
+                "field": field,
+                "value": value,
+                "error": errors.fields.get(name) or errors.form,
+                "action_url": action_url,
+                "list_url": list_url,
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if errors else status.HTTP_200_OK,
+        )
+
     @router.post("/{identity}/{pk}/delete", name="delete")
     async def delete(
         request: Request,

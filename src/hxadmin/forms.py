@@ -64,8 +64,10 @@ def _bounds(field: Field, type_: TypeEngine[Any] | None) -> dict[str, Any]:
     return {}
 
 
-def _column_definition(field: Field, type_: TypeEngine[Any] | None) -> tuple[Any, Any]:
-    if field.kind == "bool":
+def _column_definition(
+    field: Field, type_: TypeEngine[Any] | None, *, nullable_booleans: bool
+) -> tuple[Any, Any]:
+    if field.kind == "bool" and not (nullable_booleans and field.nullable):
         return bool, False
     annotation = _annotation(field)
     bounds = _bounds(field, type_)
@@ -97,7 +99,9 @@ def _extra_definition(field: ExtraField) -> tuple[Any, Any]:
     return annotation, ...
 
 
-def build_schema(model: type[Any], fields: Sequence[FormControl]) -> type[BaseModel]:
+def build_schema(
+    model: type[Any], fields: Sequence[FormControl], *, nullable_booleans: bool = False
+) -> type[BaseModel]:
     """Build a pydantic model validating raw form values for the given fields."""
     columns = cast(Mapper[Any], inspect(model)).columns
     definitions: dict[str, Any] = {}
@@ -109,7 +113,9 @@ def build_schema(model: type[Any], fields: Sequence[FormControl]) -> type[BaseMo
         elif isinstance(field, Field) and not field.readonly:
             column = columns.get(field.name)
             definitions[field.name] = _column_definition(
-                field, column.type if column is not None else None
+                field,
+                column.type if column is not None else None,
+                nullable_booleans=nullable_booleans,
             )
     return create_model(
         f"{model.__name__}Form",

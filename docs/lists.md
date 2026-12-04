@@ -23,6 +23,22 @@ With no rows, the table is replaced by an empty state: "No tasks yet" (with a "N
 
 Below the `sm` breakpoint, rows render as stacked cards instead: a checkbox, the primary column as the title, the next three list columns as `label: value` pairs, and the row menu. The search box shares the first toolbar row with Export, the filter buttons scroll horizontally on the row below, and a Select all checkbox sits above the cards.
 
+## Inline editing
+
+Set `list_editable` to add an edit button next to selected values in the main list. Open a cell editor, change the value, and choose **Save**. Each save refreshes the list with the current search, filters, sort, and page. If a change makes a row stop matching a filter, the row drops out of the list. Validation errors appear beside the field so you can correct the value in place.
+
+```python
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    list_columns = ("title", "status", "priority")
+    list_editable = ("status", "priority")
+```
+
+Use writable short text, boolean, enum, or numeric columns that appear in both the list and the edit form. Nullable fields can be cleared when the edit form permits an empty value. Relationship fields, foreign keys, primary keys, password widgets, and uploads are excluded.
+
+Inline editing uses the view's [edit permission and row scope](views.md#permissions-per-operation). It runs `on_save_form` with an empty `extra` mapping, then `on_save` with `created=False`. Changes to configured [audit fields](audit.md) are recorded with the save. Try editing **Status** or **Priority** in the ORM demo's **Tasks** list.
+
 ## Filters
 
 ```python

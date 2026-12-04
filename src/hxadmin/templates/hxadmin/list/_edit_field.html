@@ -1,0 +1,26 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% set control = 'h-9 w-32 min-w-32 shrink-0 rounded-md border bg-surface px-2 text-sm ' ~ ('border-danger' if error else 'border-input') %}
+<form method="post" action="{{ action_url }}" hx-post="{{ action_url }}" hx-target="closest [data-list-edit]"
+      class="min-w-0 whitespace-normal text-left">
+  <div class="flex items-center gap-1.5">
+    {% if field.kind in ('enum', 'bool') %}
+    {% set choices = [('true', gettext('Yes')), ('false', gettext('No'))] if field.kind == 'bool' else field.choices %}
+    {% set selected = value|string|lower if value is boolean else value %}
+    <select name="value" aria-label="{{ field.label }}"{% if error %} aria-invalid="true"{% endif %} autofocus class="{{ control }}">
+      {% if field.nullable %}<option value=""{{ ' selected' if selected is none or selected == '' }}>—</option>{% endif %}
+      {% for key, label in choices %}
+      <option value="{{ key }}"{{ ' selected' if key == selected }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input name="value" type="{{ field_widget(field) }}" value="{{ value if value is not none else '' }}"
+           aria-label="{{ field.label }}"{% if error %} aria-invalid="true"{% endif %}{% if field.kind in ('float', 'decimal') %} step="any"{% endif %}
+           autofocus class="{{ control }}">
+    {% endif %}
+    <button type="submit" aria-label="{{ gettext('Save') }}" title="{{ gettext('Save') }}"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-accent-fg hover:bg-accent/90">{{ m.icon('check', 'size-4') }}</button>
+    <a href="{{ list_url }}" hx-get="{{ list_url }}" hx-target="#list" aria-label="{{ gettext('Cancel') }}" title="{{ gettext('Cancel') }}"
+       class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-2 hover:text-fg">{{ m.icon('x', 'size-4') }}</a>
+  </div>
+  {% if error %}<p role="alert" class="mt-1 text-xs text-danger">{{ error }}</p>{% endif %}
+</form>

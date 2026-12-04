@@ -161,6 +161,7 @@ class TaskView(DemoPermissions, ModelView[Task]):
     category = "Work"
     icon = "list-checks"
     list_columns = ("title", "status", "priority", "due_date", "project", "assignee")
+    list_editable = ("status", "priority")
     searchable = ("title",)
     default_sort = ("due_date", "asc")
     page_size = 5

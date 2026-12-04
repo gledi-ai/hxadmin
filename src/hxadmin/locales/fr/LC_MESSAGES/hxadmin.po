@@ -189,6 +189,10 @@ msgid "Edit"
 msgstr "Modifier"
 
 #, python-format
+msgid "Edit %(field)s"
+msgstr "Modifier : %(field)s"
+
+#, python-format
 msgid "Edit %(record)s"
 msgstr "Modifier : %(record)s"
 

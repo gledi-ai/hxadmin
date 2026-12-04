@@ -291,6 +291,18 @@ def test_unknown_form_field_is_rejected() -> None:
         Bad()
 
 
+@pytest.mark.parametrize("name", ["id", "active", "group", "email", "unknown"])
+def test_list_editable_requires_displayed_writable_scalar_columns(name: str) -> None:
+    class Bad(ModelView[User]):
+        model = User
+        list_columns = ("id", "email", "group")
+        list_editable = (name,)
+        form_fields = (Field("email", "str", readonly=True), "active", "group")
+
+    with pytest.raises(ValueError, match=rf"{name!r} must be a writable scalar list column"):
+        Bad()
+
+
 @pytest.mark.anyio
 async def test_hooks_default_to_noop(session: AsyncSession) -> None:
     view = UserView()

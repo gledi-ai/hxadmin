@@ -7,7 +7,15 @@ from sqlalchemy import CheckConstraint, Select, Table, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
-from hxadmin import ActionResult, HxAdmin, ModelView, action, define_audit_table
+from hxadmin import (
+    ActionResult,
+    FormError,
+    HxAdmin,
+    ModelOperation,
+    ModelView,
+    action,
+    define_audit_table,
+)
 from tests.conftest import AppFactory, Base, Post, PostStatus, User
 from tests.test_detail import seed
 
@@ -34,12 +42,18 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
     @admin.register
     class UserView(ModelView[User]):
         model = User
+        list_editable = ("active",)
         related_create = ("posts",)
 
     @admin.register
     class PostView(ModelView[Post]):
         model = Post
+        list_editable = ("title", "status", "score")
+        list_filters = ("status",)
         audit_fields = ("title", "status", "author_id")
+
+        def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
+            return not (operation == "edit" and request.state.hxadmin_user == "reader")
 
         def is_history_allowed(self, request: Request) -> bool:
             return request.headers.get("X-Actor") != "no-history"
@@ -52,6 +66,8 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
             self, request: Request, session: AsyncSession, obj: Post, *, created: bool
         ) -> None:
             obj.title = obj.title.strip()
+            if obj.title == "Reserved":
+                raise FormError("Choose a different title.", field="title")
 
         @action("rename", label="Rename post", audit=True)
         async def rename(self, request: Request, session: AsyncSession, obj: Post) -> ActionResult:
@@ -76,6 +92,82 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
             return ActionResult.message("Committed")
 
     return app
+
+
+def test_list_edit_reapplies_the_current_filter_and_records_history(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        headers = {"HX-Request": "true"}
+        path = "/admin/post/1/_edit/status?f.status=draft"
+        listing = client.get("/admin/post/?f.status=draft")
+        assert 'hx-get="/admin/post/1/_edit/status?' in listing.text
+        editor = client.get(path, headers=headers)
+        assert editor.status_code == 200
+        assert 'value="draft" selected' in editor.text
+
+        saved = client.post(path, data={"value": "published", "title": "Ignored"}, headers=headers)
+        assert saved.status_code == 200
+        assert saved.headers["HX-Retarget"] == "#list"
+        assert "No posts match these filters" in saved.text
+        assert "Hello" in client.get("/admin/post/1").text
+        history = client.get("/admin/post/_history/1")
+        assert '"draft"' in history.text
+        assert '"published"' in history.text
+        assert "by 17" in history.text
+
+
+def test_rejected_list_edit_keeps_the_cell_open_and_leaves_history_empty(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        headers = {"HX-Request": "true"}
+        rejected = client.post(
+            "/admin/post/1/_edit/title", data={"value": "Reserved"}, headers=headers
+        )
+        assert rejected.status_code == 422
+        assert "HX-Retarget" not in rejected.headers
+        assert 'value="Reserved"' in rejected.text
+        assert 'role="alert"' in rejected.text
+        assert "Choose a different title." in rejected.text
+
+        invalid = client.post("/admin/post/1/_edit/score", data={"value": "abc"}, headers=headers)
+        assert invalid.status_code == 422
+        assert 'aria-invalid="true"' in invalid.text
+        assert "Hello" in client.get("/admin/post/1").text
+        assert "No changes recorded" in client.get("/admin/post/_history/1").text
+
+
+def test_list_edit_saves_an_explicit_false_value(factory: AppFactory, audit_table: Table) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        editor = "/admin/user/1/_edit/active"
+        headers = {"HX-Request": "true"}
+        assert 'value="true" selected' in client.get(editor, headers=headers).text
+        assert client.post(editor, data={"unexpected": "false"}, headers=headers).status_code == 422
+        assert 'value="true" selected' in client.get(editor, headers=headers).text
+
+        saved = client.post(editor, data={"value": "false"}, follow_redirects=False)
+        assert saved.status_code == 303
+        assert saved.headers["Location"] == "/admin/user/"
+        assert 'value="false" selected' in client.get(editor, headers=headers).text
+
+
+def test_list_edit_enforces_edit_permission_field_allowlist_and_query_scope(
+    factory: AppFactory, audit_table: Table
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        reader = {"X-Actor": "reader", "HX-Request": "true"}
+        assert "/_edit/" not in client.get("/admin/post/", headers=reader).text
+        editor = "/admin/post/1/_edit/status"
+        assert client.get(editor, headers=reader).status_code == 403
+        assert client.post(editor, data={"value": "published"}, headers=reader).status_code == 403
+        assert client.post("/admin/post/1/_edit/body", data={"value": "abc"}).status_code == 404
+
+        assert client.post("/admin/post/new", data=POST_DATA).status_code == 200
+        hidden = "/admin/post/2/_edit/status"
+        scoped = {"X-Actor": "scoped", "HX-Request": "true"}
+        assert client.get(hidden, headers=scoped).status_code == 404
+        assert client.post(hidden, data={"value": "published"}, headers=scoped).status_code == 404
 
 
 def test_related_create_records_child_history(factory: AppFactory, audit_table: Table) -> None:

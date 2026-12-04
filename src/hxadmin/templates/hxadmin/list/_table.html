@@ -2,12 +2,28 @@
 {% macro select_all(which, root, scope) -%}
 <input type="checkbox" aria-label="{{ gettext('Select all') }}" data-select-all="{{ which }}" data-select-scope="{{ scope }}" x-effect="$el.indeterminate = count > 0 && count < total; $el.checked = total > 0 && count === total" @change="$el.closest('{{ root }}').querySelectorAll($el.dataset.selectScope).forEach((c) => { c.checked = $el.checked; c.dispatchEvent(new Event('change', {bubbles: true})); })">
 {%- endmacro %}
+{% macro list_cell(obj, field, editable) -%}
+  {% if field.name in editable %}
+    {% set row_url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) %}
+    {% set edit_label = gettext('Edit %(field)s', field=editable[field.name][0].label) %}
+    <div data-list-edit class="inline-flex items-center gap-2">
+      {{ caller() }}
+      <a href="{{ row_url }}/edit" hx-get="{{ row_url }}/_edit/{{ field.name }}?{{ params.qs() }}"
+         hx-target="closest [data-list-edit]" aria-label="{{ edit_label }}" title="{{ edit_label }}"
+         class="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-2 hover:text-fg">{{ m.icon('pencil', 'size-3.5') }}</a>
+    </div>
+  {%- else -%}
+    {{ caller()|trim }}
+  {%- endif -%}
+{%- endmacro %}
 {% set params = result.params %}
 {% set hx = 'hx-target="closest .hx-list"' ~ (' hx-push-url="true"' if push_url else '') %}
 {% set export_formats = view.permitted_export_formats(request) if push_url else () %}
 {% set selectable = push_url and (view.permitted_actions(request, bulk=True) or export_formats) %}
 {% set row_actions = view.permitted_actions(request, bulk=False) if push_url else () %}
-{% set actions = view.allows_operation(request, 'edit') or view.allows_operation(request, 'delete') or row_actions %}
+{% set can_edit = view.allows_operation(request, 'edit') %}
+{% set editable = view.list_edit_fields if push_url and can_edit else {} %}
+{% set actions = can_edit or view.allows_operation(request, 'delete') or row_actions %}
 {% if related_create_url %}
 <div class="mb-3 flex justify-end">
   {{ m.button(gettext('Add %(model)s', model=view.name|lower), 'primary', icon='plus', href=related_create_url, attrs={'hx-get': related_create_url, 'hx-target': 'closest .hx-list'}) }}
@@ -39,7 +55,7 @@
 <div class="space-y-2 sm:hidden">
   {% set primary = view.list_fields|selectattr('name', 'equalto', view.link_name)|first|default(view.list_fields[0]) %}
   {% set details = view.list_fields|rejectattr('name', 'equalto', primary.name)|list %}
-  {% set details = details[:3] + (details[3:]|selectattr('name', 'in', view.list_relation_links)|list) %}
+  {% set details = details[:3] + (details[3:]|selectattr('name', 'in', (view.list_relation_links|list) + (editable|list))|list) %}
   {% if selectable %}
   <label class="flex items-center gap-3 px-3 text-sm text-fg-muted">
     {{ select_all('mobile', '.hx-list', 'input[id^=pk-mobile-]:not(:disabled)') }}
@@ -54,17 +70,19 @@
       {% endif %}
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
+          {% call list_cell(obj, primary, editable) %}
           {% if primary.name == view.link_name and view.allows_operation(request, 'view') %}
           <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="truncate font-medium text-accent hover:underline">{{ m.cell(view, primary, view.cell(obj, primary.name), link=False) }}</a>
           {% else %}
           <span class="truncate font-medium">{{ m.cell(view, primary, view.cell(obj, primary.name), link=primary.name in view.list_relation_links) }}</span>
           {% endif %}
+          {% endcall %}
           {% if actions %}{{ m.row_menu(view, obj, row_actions, id_prefix='card-') }}{% endif %}
         </div>
         {% if details %}
         <dl class="mt-1.5 space-y-1 text-sm">
           {% for field in details %}
-          <div class="flex items-center gap-1.5"><dt class="text-fg-subtle">{{ field.label }}:</dt><dd class="text-fg-muted">{{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}</dd></div>
+          <div class="flex items-center gap-1.5{{ ' flex-wrap' if field.name in editable else '' }}"><dt class="text-fg-subtle">{{ field.label }}:</dt><dd class="text-fg-muted">{% call list_cell(obj, field, editable) %}{{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}{% endcall %}</dd></div>
           {% endfor %}
         </dl>
         {% endif %}
@@ -103,7 +121,15 @@
       <tr class="hover:bg-surface-2 has-checked:bg-accent-soft/40">
         {% if selectable %}<td class="px-3 py-2"><input type="checkbox" id="pk-desktop-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="!wide" aria-label="{{ gettext('Select %(record)s', record=view.display(obj)) }}"></td>{% endif %}
         {% for field in view.list_fields %}
-        <td class="px-3 py-2{{ '' if field.name == view.stretch_name else ' whitespace-nowrap' }}{{ ' text-right tabular-nums' if field.kind in ('int', 'float', 'decimal') else '' }}">{% if field.name == view.link_name and view.allows_operation(request, 'view') %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>{% else %}{{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}{% endif %}</td>
+        <td class="px-3 py-2{{ '' if field.name == view.stretch_name else ' whitespace-nowrap' }}{{ ' text-right tabular-nums' if field.kind in ('int', 'float', 'decimal') else '' }}">
+          {%- call list_cell(obj, field, editable) -%}
+            {% if field.name == view.link_name and view.allows_operation(request, 'view') %}
+            <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>
+            {% else %}
+            {{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}
+            {% endif %}
+          {%- endcall -%}
+        </td>
         {% endfor %}
         {% if view.stretch_name is none %}<td aria-hidden="true" class="p-0"></td>{% endif %}
         {% if actions %}
