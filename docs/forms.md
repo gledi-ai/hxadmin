@@ -177,12 +177,14 @@ class TaskView(ModelView[Task]):
 `form_inlines` replaces the relationship picker for each named collection on the parent
 form. **Add task** opens a draft above the saved tasks. Click a saved task to expand its
 fields. **Discard draft** removes an unsaved task, and **Cancel edit** excludes a saved task
-from the current submission. The form lists up to 20 editable children per relationship,
+from the current submission. The form lists up to 20 children per relationship,
 using the child view's `get_query` scope. Use the child view to edit additional records or
 delete saved records.
 
-Each inline uses the child view's fields and create or edit permission. hxadmin fills in
-the parent relationship and its foreign keys. **Save project** validates the project and all open
+Each inline uses the child view's fields and create or edit permission. A child denied by
+its [record edit permission](views.md#permissions-per-record) is shown as a label.
+hxadmin fills in the parent relationship and its foreign keys.
+**Save project** validates the project and all open
 inline rows, runs the parent's `on_save` first and then each submitted child's `on_save`,
 and commits the changes and any configured audit entries together. A rejected child save
 displays its error on that row and rolls back the entire save.

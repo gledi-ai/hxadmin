@@ -71,7 +71,7 @@ from hxadmin.query import (
 from hxadmin.toasts import Toast, hx_trigger
 from hxadmin.uploads import FileChanges, file_name, read_model_form
 from hxadmin.users import refresh_user
-from hxadmin.views import ModelView
+from hxadmin.views import ModelView, RecordOperation
 
 if TYPE_CHECKING:
     from hxadmin.admin import HxAdmin
@@ -438,10 +438,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view: ModelView[Any],
         pk: str,
         relations: Sequence[str] = (),
+        *,
+        record_operation: RecordOperation | None = None,
     ) -> Any:
         obj = await fetch_one(session, view, view.get_query(request), pk, relations=relations)
         if obj is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        # Callers gate the operation at the view level before looking up the record.
+        if record_operation is not None and not view.is_record_operation_allowed(
+            request, record_operation, obj
+        ):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return obj
 
     def _render_form(
@@ -1284,7 +1291,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if not view.allows_operation(request, "edit"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         fields = view.edit_fields
-        obj = await _object(request, session, view, pk, form_relations(fields))
+        obj = await _object(
+            request, session, view, pk, form_relations(fields), record_operation="edit"
+        )
         values = initial_values(admin, view, obj, fields)
         inlines = await load_inlines(admin, request, session, view, obj)
         return _render_form(
@@ -1307,7 +1316,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         )
         if field is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-        obj = await _object(request, session, view, pk)
+        obj = await _object(request, session, view, pk, record_operation="edit")
         key = await session.run_sync(lambda _: getattr(obj, field.name))
         if not key:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -1337,7 +1346,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if not view.allows_operation(request, "edit"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         fields = view.edit_fields
-        obj = await _object(request, session, view, pk, form_relations(fields))
+        obj = await _object(
+            request, session, view, pk, form_relations(fields), record_operation="edit"
+        )
         return await _save(request, session, view, obj, fields, view.edit_schema, created=False)
 
     @router.api_route("/{identity}/{pk}/_edit/{name}", methods=["GET", "POST"])
@@ -1355,7 +1366,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         field, schema = view.list_edit_fields[name]
         fields = (field,)
-        obj = await _object(request, session, view, pk)
+        obj = await _object(request, session, view, pk, record_operation="edit")
         pk = view.pk_of(obj)
         query = str(request.query_params)
         suffix = f"?{query}" if query else ""
@@ -1440,7 +1451,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "delete"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        obj = await _object(request, session, view, pk)
+        obj = await _object(request, session, view, pk, record_operation="delete")
         label = await session.run_sync(lambda _: view.display(obj))
         audit_context = None
         try:

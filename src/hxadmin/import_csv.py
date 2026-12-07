@@ -212,6 +212,8 @@ async def update_target(
     if len(matches) > 1:
         raise FormError(_("More than one record matches this row."))
     obj = matches[0]
+    if not view.is_record_operation_allowed(request, "edit", obj):
+        raise FormError(_("You don't have permission to edit this record."))
     pk = view.pk_of(obj)
     if pk in seen:
         raise FormError(_("This record is already listed in the CSV."))

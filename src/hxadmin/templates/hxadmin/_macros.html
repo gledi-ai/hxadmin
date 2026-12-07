@@ -260,15 +260,20 @@
 {%- endmacro %}
 
 {% macro row_menu(view, obj, row_actions, id_prefix="") -%}
+{%- set can_view = view.allows_operation(request, 'view') -%}
+{%- set can_edit = view.allows_record_operation(request, 'edit', obj) -%}
+{%- set can_delete = view.allows_record_operation(request, 'delete', obj) -%}
+{%- set has_head = can_view or can_edit or row_actions -%}
+{%- if has_head or can_delete -%}
 {%- set trigger -%}{{ icon('ellipsis', 'size-4') }}{%- endset -%}
-{%- set has_head = view.allows_operation(request, 'view') or view.allows_operation(request, 'edit') or row_actions -%}
 {%- call menu(id_prefix ~ 'row-menu-' ~ view.pk_of(obj), trigger, label=gettext('Row actions'), trigger_class=button_classes('ghost', 'sm', square=True), placement='bottom-end') -%}
-  {%- if view.allows_operation(request, 'view') %}{{ menu_item(gettext('View'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)), icon='eye') }}{% endif %}
-  {%- if view.allows_operation(request, 'edit') %}{{ menu_item(gettext('Edit'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit'), icon='pencil') }}{% endif %}
-  {%- for action in row_actions %}{{ action_menu_item(view, action, obj, 'list', inset=view.allows_operation(request, 'view') or view.allows_operation(request, 'edit') or view.allows_operation(request, 'delete')) }}{% endfor %}
-  {%- if view.allows_operation(request, 'delete') and has_head %}{{ menu_separator() }}{% endif %}
-  {%- if view.allows_operation(request, 'delete') %}{{ delete_menu_item(view, obj) }}{% endif %}
+  {%- if can_view %}{{ menu_item(gettext('View'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)), icon='eye') }}{% endif %}
+  {%- if can_edit %}{{ menu_item(gettext('Edit'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit'), icon='pencil') }}{% endif %}
+  {%- for action in row_actions %}{{ action_menu_item(view, action, obj, 'list', inset=can_view or can_edit or can_delete) }}{% endfor %}
+  {%- if can_delete and has_head %}{{ menu_separator() }}{% endif %}
+  {%- if can_delete %}{{ delete_menu_item(view, obj) }}{% endif %}
 {%- endcall -%}
+{%- endif -%}
 {%- endmacro %}
 
 {% macro action_menu_item(view, action, obj, origin="detail", inset=False) -%}

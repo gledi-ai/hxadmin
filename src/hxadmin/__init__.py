@@ -8,7 +8,7 @@ from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormT
 from hxadmin.forms import FormError
 from hxadmin.pages import Page
 from hxadmin.storage import FileStorage, LocalFileStorage
-from hxadmin.views import BadgeTone, ModelOperation, ModelView
+from hxadmin.views import BadgeTone, ModelOperation, ModelView, RecordOperation
 
 __version__ = version("hxadmin")
 __all__ = [
@@ -30,6 +30,7 @@ __all__ = [
     "ModelOperation",
     "ModelView",
     "Page",
+    "RecordOperation",
     "RelationField",
     "__version__",
     "action",

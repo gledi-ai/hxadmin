@@ -51,6 +51,7 @@ class InlineRow:
     obj: Any = None
     pk: str | None = None
     label: str | None = None
+    editable: bool = True
     active: bool = False
     errors: FormErrors = field(default_factory=FormErrors)
 
@@ -137,14 +138,16 @@ async def load_inlines(
         )
         group.truncated = len(rows) > _INLINE_LIMIT
         for obj in rows[:_INLINE_LIMIT]:
+            editable = target.is_record_operation_allowed(request, "edit", obj)
             group.rows.append(
                 InlineRow(
                     f"{group.prefix}.{uuid4().hex}",
-                    fields,
-                    initial_values(admin, target, obj, fields),
+                    fields if editable else (),
+                    initial_values(admin, target, obj, fields) if editable else {},
                     obj=obj,
                     pk=target.pk_of(obj),
                     label=target.display(obj),
+                    editable=editable,
                 )
             )
     return groups
@@ -188,6 +191,8 @@ def parse_inlines(
             row = existing[prefix].get(pk)
             if row is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND)
+            if not row.editable:
+                raise HTTPException(status.HTTP_403_FORBIDDEN)
             identity = (group.view.model, pk)
             if identity in seen:
                 raise HTTPException(

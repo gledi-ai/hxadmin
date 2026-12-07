@@ -33,7 +33,7 @@ Download the update template for the header names. Include every match column an
 
 Choose a stable, unique match key, such as the primary key or a database-unique SKU. A match can use several columns, such as a composite primary key. Match columns accept strings, integers, UUIDs and enums, and serve only to identify the record.
 
-The preview shows current and submitted values. A row must match exactly one record in `get_query(request)`, and each record may appear only once per upload. Confirmation checks permissions, row matches, and related values again. It applies the submitted columns to the records that match at that point, calls `on_save(..., created=False)`, and records any changes to configured audit fields. The update and audit entries commit in one transaction. If any row fails, the whole batch rolls back. The same 500-record and 1 MiB limits apply.
+The preview shows current and submitted values. A row must match exactly one record in `get_query(request)` that passes the [record edit permission](views.md#permissions-per-record), and each record may appear only once per upload. Confirmation checks permissions, row matches, and related values again. It applies the submitted columns to the records that match at that point, calls `on_save(..., created=False)`, and records any changes to configured audit fields. The update and audit entries commit in one transaction. If any row fails, the whole batch rolls back. The same 500-record and 1 MiB limits apply.
 
 ### Try it in the demo
 

@@ -79,6 +79,7 @@ After saving, the tab refreshes with the related list.
 | `is_visible(request)` | Show the view in the sidebar, dashboard and command palette |
 | `is_accessible(request)` | Allow access at all (403 otherwise); an inaccessible view is also left out of the sidebar, dashboard and palette |
 | `is_operation_allowed(request, operation)` | Allow an enabled built-in operation for the current user |
+| `is_record_operation_allowed(request, operation, obj)` | Allow the current user to edit or delete a specific record |
 | `is_history_allowed(request)` | Allow an authorized detail viewer to read [Audit history](audit.md#access-and-retention) |
 | `is_action_allowed(request, name)` | Allow one action; see [Actions](actions.md#permissions) |
 
@@ -156,6 +157,32 @@ class TaskView(ModelView[Task]):
 `"view"` controls detail pages and their related tabs. Use `is_accessible` to restrict access to the entire view, including its list, and `get_query` to scope the rows a user can access. `"create"`, `"edit"`, and `"delete"` control the corresponding forms and writes. `"export"` controls both filtered-list and selected-row downloads in every configured format. Custom actions use `is_action_allowed`.
 
 The built-in templates hide controls for denied operations, and direct requests for enabled operations denied by the hook return 403. The `can_*` flags and `export_formats` still control which operations are enabled. Template overrides can use `view.allows_operation(request, "edit")` and `view.permitted_export_formats(request)` to respect both settings.
+
+### Permissions per record
+
+Use `is_record_operation_allowed` to keep records visible while limiting who can change them. For example, users can browse the tasks in their normal query scope, edit their own unfinished tasks, and delete them only if they are superusers.
+
+```python
+from starlette.requests import Request
+
+from hxadmin import ModelView, RecordOperation
+
+
+class TaskView(ModelView[Task]):
+    model = Task
+
+    def is_record_operation_allowed(
+        self, request: Request, operation: RecordOperation, obj: Task
+    ) -> bool:
+        user = request.state.hxadmin_user
+        if operation == "delete":
+            return user.is_superuser
+        return obj.status != "done" and (user.is_superuser or obj.assignee_id == user.id)
+```
+
+The hook is synchronous and defaults to allowing the operation. Use loaded attributes such as scalar columns, since the hook also runs when rendering each row. The view-level operation must be enabled and allowed, and the record must be in scope for `get_query`. An in-scope record denied by the hook returns 403 on direct edit and delete requests, including list-cell edits and downloads attached to the edit form.
+
+The hook sees the existing record before submitted values are applied. Use `on_save` to validate proposed changes, such as whether a user may reassign a task. It also gates edits to existing children in inline forms and CSV updates. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hook](actions.md#permissions).
 
 ### Async and relations
 

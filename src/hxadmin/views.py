@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 type SortDir = Literal["asc", "desc"]
 type BadgeTone = Literal["neutral", "accent", "success", "warning", "danger"]
 type ModelOperation = Literal["view", "create", "edit", "delete", "export"]
+type RecordOperation = Literal["edit", "delete"]
 
 _BADGE_TONES: frozenset[str] = frozenset({"neutral", "accent", "success", "warning", "danger"})
 
@@ -511,6 +512,18 @@ class ModelView[T]:
             self.export_formats if operation == "export" else getattr(self, f"can_{operation}")
         )
         return bool(enabled) and self.is_operation_allowed(request, operation)
+
+    def is_record_operation_allowed(
+        self, request: Request, operation: RecordOperation, obj: T
+    ) -> bool:
+        """Whether the current user may edit or delete this record."""
+        return True
+
+    def allows_record_operation(self, request: Request, operation: RecordOperation, obj: T) -> bool:
+        """Combine the view-level permission with the record-level restriction."""
+        return self.allows_operation(request, operation) and self.is_record_operation_allowed(
+            request, operation, obj
+        )
 
     def permitted_export_formats(self, request: Request) -> tuple[ExportFormat, ...]:
         return self.export_formats if self.allows_operation(request, "export") else ()

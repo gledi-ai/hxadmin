@@ -17,6 +17,7 @@ from hxadmin import (
     LocalFileStorage,
     ModelOperation,
     ModelView,
+    RecordOperation,
     define_audit_table,
     uploads,
 )
@@ -82,6 +83,11 @@ def upload_admin(factory: AppFactory, directory: Path) -> TestClient:
         def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
             return operation != "edit" or request.headers.get("X-Deny-Edit") is None
 
+        def is_record_operation_allowed(
+            self, request: Request, operation: RecordOperation, obj: Document
+        ) -> bool:
+            return request.headers.get("X-Deny-Document") != str(obj.id)
+
         async def on_save(
             self, request: Request, session: AsyncSession, obj: Document, *, created: bool
         ) -> None:
@@ -115,6 +121,7 @@ def test_attachment_lifecycle_and_failed_replacement(factory: AppFactory, tmp_pa
         assert client.get(download).content == b"original"
         assert _files(tmp_path) == ["original.txt"]
         assert client.get(download, headers={"X-Deny-Edit": "1"}).status_code == 403
+        assert client.get(download, headers={"X-Deny-Document": "1"}).status_code == 403
         assert client.get(download, headers={"X-Hide": "1"}).status_code == 404
         assert 'name="_hx_remove.attachment"' in client.get(edit).text
 

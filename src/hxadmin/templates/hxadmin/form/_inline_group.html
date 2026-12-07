@@ -17,7 +17,11 @@
       </div>
       <div>
         {% for row in group.rows if row.pk is not none %}
+        {% if row.editable %}
         {% include "hxadmin/form/_inline_row.html" %}
+        {% else %}
+        <div class="border-t border-border px-3 py-2 text-sm font-medium">{{ row.label }}</div>
+        {% endif %}
         {% endfor %}
       </div>
       {% if group.truncated %}

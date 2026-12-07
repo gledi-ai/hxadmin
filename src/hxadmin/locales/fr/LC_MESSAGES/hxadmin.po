@@ -628,6 +628,9 @@ msgstr "Afficher"
 msgid "Yes"
 msgstr "Oui"
 
+msgid "You don't have permission to edit this record."
+msgstr "Vous n’avez pas l’autorisation de modifier cet enregistrement."
+
 msgid "You don't have permission to view this page."
 msgstr "Vous n’avez pas l’autorisation de consulter cette page."
 
