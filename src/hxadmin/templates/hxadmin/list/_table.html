@@ -98,11 +98,12 @@
         {% if selectable %}<th class="w-8 px-3 py-2">{{ select_all('desktop', 'table', 'input[name=pks]:not(:disabled)') }}</th>{% endif %}
         {% for field in view.list_fields %}
         <th class="px-3 py-2 font-medium{{ '' if field.name == view.stretch_name else ' w-px whitespace-nowrap' }}{{ ' text-right' if field.kind in ('int', 'float', 'decimal') else '' }}">
-          {% if field.name in view.sort_names %}
-            {% set active = params.sort == field.name %}
+          {% set sort_name = view.sort_headers.get(field.name) %}
+          {% if sort_name %}
+            {% set active = params.sort == sort_name %}
             {% set next_dir = 'desc' if active and params.dir == 'asc' else 'asc' %}
-            <a href="{{ base_url }}?{{ params.qs(sort=field.name, dir=next_dir, page=1) }}"
-               hx-get="{{ base_url }}?{{ params.qs(sort=field.name, dir=next_dir, page=1) }}" {{ hx|safe }}
+            <a href="{{ base_url }}?{{ params.qs(sort=sort_name, dir=next_dir, page=1) }}"
+               hx-get="{{ base_url }}?{{ params.qs(sort=sort_name, dir=next_dir, page=1) }}" {{ hx|safe }}
                class="inline-flex items-center gap-1 hover:text-fg{{ ' justify-end' if field.kind in ('int', 'float', 'decimal') else '' }}">
               {{ field.label }}
               {% if active %}{{ m.icon('arrow-up' if params.dir == 'asc' else 'arrow-down', 'size-3') }}{% endif %}

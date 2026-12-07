@@ -23,8 +23,8 @@ class TaskView(ModelView[Task]):
 | `detail_columns` | all columns and relations | Fields on the detail page |
 | `related_create` | `()` | One-to-many detail tabs that can create child records |
 | `audit_fields` | `()` | Mapped columns to track in [Audit history](audit.md) |
-| `searchable` | `()` | Columns searched by `?q=` (case-insensitive substring) |
-| `sortable` | every column in `list_columns` | Columns with sortable headers |
+| `searchable` | `()` | Columns and [to-one relation paths](lists.md#searching-and-sorting-related-records) searched by `?q=` (case-insensitive substring) |
+| `sortable` | direct columns in `list_columns` | Columns and [to-one relation paths](lists.md#searching-and-sorting-related-records) accepted by `?sort=` |
 | `default_sort` | `None` | `("column", "asc" \| "desc")` |
 | `page_size` / `page_size_options` | `25` / `(5, 10, 25, 50, 100)` | Pagination |
 | `list_filters` | `()` | Filter panel; see [Lists and filters](lists.md) |

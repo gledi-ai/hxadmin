@@ -153,6 +153,75 @@ def test_sort_links_carry_state(
     assert 'hx-push-url="true"' in html
 
 
+def test_search_and_sort_by_a_related_column(
+    factory: AppFactory, make_client: Callable[[FastAPI], TestClient]
+) -> None:
+    async def seed_groups(session: AsyncSession) -> None:
+        zulu = Group(name="Zulu")
+        session.add_all(
+            [
+                User(id=1, email="user00@x.io", group=zulu),
+                User(id=2, email="user01@x.io", group=Group(name="Alpha")),
+                User(id=3, email="user02@x.io"),
+                User(id=4, email="user03@x.io", group=Group(name="Hidden")),
+                User(id=5, email="user04@x.io", group=zulu),
+                User(id=6, email="user05@x.io", group=Group(name="Zulu extra")),
+            ]
+        )
+
+    app = factory.app(seed=seed_groups)
+    admin = HxAdmin(app, session=factory.get_session, auth=allow_all)
+
+    @admin.register
+    class ScopedGroupView(ModelView[Group]):
+        model = Group
+
+        def is_accessible(self, request: Request) -> bool:
+            return request.headers.get("x-lock-groups") is None
+
+        def get_query(self, request: Request) -> Select[Group]:
+            return super().get_query(request).where(Group.name != "Hidden")
+
+    @admin.register
+    class UserView(ModelView[User]):
+        model = User
+        list_columns = ("email", "group")
+        searchable = ("email", "group.name")
+        sortable = ("email", "group.name")
+        default_sort = ("group.name", "asc")
+        page_size = 5
+        export_formats = ("csv",)
+        export_columns = ("email",)
+
+        def format_email(self, obj: User) -> str:
+            return obj.email.upper()
+
+    with make_client(app) as client:
+        listing = client.get("/admin/user/").text
+        assert emails(listing) == [f"USER{i:02d}@X.IO" for i in (1, 0, 4, 5, 2)]
+        assert "Showing 1\u20135 of 6" in listing
+        assert "sort=group.name&amp;dir=desc&amp;page=1" in listing
+        assert emails(client.get("/admin/user/?page=2").text) == ["USER03@X.IO"]
+        assert emails(client.get("/admin/user/?q=ZULU").text) == [
+            "USER00@X.IO",
+            "USER04@X.IO",
+            "USER05@X.IO",
+        ]
+        assert emails(client.get("/admin/user/?q=user02").text) == ["USER02@X.IO"]
+        assert emails(client.get("/admin/user/?q=hidden").text) == []
+        assert emails(client.get("/admin/user/?q=zulu", headers={"x-lock-groups": "1"}).text) == []
+        locked = client.get("/admin/user/?dir=desc", headers={"x-lock-groups": "1"}).text
+        assert emails(locked) == [f"USER{i:02d}@X.IO" for i in range(5)]
+        exported = client.get("/admin/user/_export/csv?q=zulu&sort=group.name&dir=desc")
+        assert exported.status_code == status.HTTP_200_OK
+        assert exported.content.decode("utf-8-sig").lower().splitlines() == [
+            "email",
+            "user05@x.io",
+            "user00@x.io",
+            "user04@x.io",
+        ]
+
+
 def test_toolbar_state_survives_swap(
     factory: AppFactory, make_client: Callable[[FastAPI], TestClient]
 ) -> None:

@@ -23,6 +23,24 @@ With no rows, the table is replaced by an empty state: "No tasks yet" (with a "N
 
 Below the `sm` breakpoint, rows render as stacked cards instead: a checkbox, the primary column as the title, the next three list columns as `label: value` pairs, and the row menu. The search box shares the first toolbar row with Export, the filter buttons scroll horizontally on the row below, and a Select all checkbox sits above the cards.
 
+## Searching and sorting related records
+
+Use `relationship.column` in `searchable` or `sortable` to follow one to-one relationship. For example, the Tasks search box can match a task title, project name, or assignee email.
+
+```python
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    list_columns = ("title", "project", "assignee")
+    searchable = ("title", "project.name", "assignee.email")
+    sortable = ("title", "project.name", "assignee.email")
+    default_sort = ("project.name", "asc")
+```
+
+The first sort path for a displayed relationship controls its column header. In this example, clicking **Assignee** sorts by email. A related column can also be searched or sorted when its relationship is absent from `list_columns`.
+
+If the related model has a registered view, search and sort use rows allowed by that view's `is_accessible` and `get_query`. Missing or inaccessible related values sort last in both directions. Ties are broken by the current model's primary key. List exports apply the same search and ordering.
+
 ## Inline editing
 
 Set `list_editable` to add an edit button next to selected values in the main list. Open a cell editor, change the value, and choose **Save**. Each save refreshes the list with the current search, filters, sort, and page. If a change makes a row stop matching a filter, the row drops out of the list. Validation errors appear beside the field so you can correct the value in place.

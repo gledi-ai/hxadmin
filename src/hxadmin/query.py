@@ -1,18 +1,20 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import Select, String, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, case, false, func, inspect, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
 from hxadmin.views import ModelView, SortDir
+
+type RelationScope = Callable[[type[Any]], Select[Any] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,19 +108,47 @@ def parse_list_params(
     )
 
 
-def apply_search(stmt: Select[Any], view: ModelView[Any], q: str) -> Select[Any]:
+def _related_visibility(
+    target: type[Any], model: type[Any], relation_scope: RelationScope | None
+) -> ColumnElement[bool]:
+    if relation_scope is None:
+        return true()
+    scope = relation_scope(model)
+    if scope is None:
+        return false()
+    # A scope can join other tables. Checking membership preserves one row per match.
+    scoped = aliased(model, scope.subquery())
+    mapper = inspect(model)
+    keys = [mapper.get_property_by_column(column).key for column in mapper.primary_key]
+    return (
+        select(1)
+        .where(*(getattr(scoped, key) == getattr(target, key) for key in keys))
+        .correlate(target)
+        .exists()
+    )
+
+
+def apply_search(
+    stmt: Select[Any], view: ModelView[Any], q: str, *, relation_scope: RelationScope | None = None
+) -> Select[Any]:
     """Filter `stmt` with a case-insensitive substring match over `view.searchable`."""
     if not q or not view.searchable:
         return stmt
     pattern = f"%{escape_like(q)}%"
-    return stmt.where(
-        or_(
-            *(
-                getattr(view.model, name).cast(String).ilike(pattern, escape="\\")
-                for name in view.searchable
-            )
+    matches: list[ColumnElement[bool]] = []
+    for name in view.searchable:
+        related = view.related_query_columns.get(name)
+        if related is None:
+            matches.append(getattr(view.model, name).cast(String).ilike(pattern, escape="\\"))
+            continue
+        field, column = related
+        target = aliased(field.target)
+        relation = getattr(view.model, field.name).of_type(target)
+        match = getattr(target, column).cast(String).ilike(pattern, escape="\\")
+        matches.append(
+            relation.has(match & _related_visibility(target, field.target, relation_scope))
         )
-    )
+    return stmt.where(or_(*matches))
 
 
 async def count_rows(session: AsyncSession, stmt: Select[Any]) -> int:
@@ -139,16 +169,33 @@ async def count_many(session: AsyncSession, stmts: Sequence[Select[Any]]) -> lis
     return [value or 0 for value in row]
 
 
-def list_statement(view: ModelView[Any], stmt: Select[Any], params: ListParams) -> Select[Any]:
+def list_statement(
+    view: ModelView[Any],
+    stmt: Select[Any],
+    params: ListParams,
+    *,
+    relation_scope: RelationScope | None = None,
+) -> Select[Any]:
     """`stmt` narrowed by the list's search and filters, ordered by its sort with the pk last."""
-    stmt = apply_search(stmt, view, params.q)
+    stmt = apply_search(stmt, view, params.q, relation_scope=relation_scope)
     stmt = apply_filters(stmt, view.model, view.filters, params.filters)
     pk_columns = [getattr(view.model, name) for name in view.pk_names]
     if params.sort is None:
         return stmt.order_by(*pk_columns)
-    column = getattr(view.model, params.sort)
+    related = view.related_query_columns.get(params.sort)
+    if related is None:
+        column = getattr(view.model, params.sort)
+        null_order = ()
+    else:
+        field, name = related
+        target = aliased(field.target)
+        relation = getattr(view.model, field.name).of_type(target)
+        visible = _related_visibility(target, field.target, relation_scope)
+        stmt = stmt.outerjoin_from(view.model, target, relation.and_(visible))
+        column = getattr(target, name)
+        null_order = (case((column.is_(None), 1), else_=0),)
     order = column.desc() if params.dir == "desc" else column.asc()
-    return stmt.order_by(None).order_by(order, *pk_columns)
+    return stmt.order_by(None).order_by(*null_order, order, *pk_columns)
 
 
 def with_relations(
@@ -161,9 +208,14 @@ def with_relations(
 
 
 async def run_list(
-    session: AsyncSession, view: ModelView[Any], stmt: Select[Any], params: ListParams
+    session: AsyncSession,
+    view: ModelView[Any],
+    stmt: Select[Any],
+    params: ListParams,
+    *,
+    relation_scope: RelationScope | None = None,
 ) -> ListResult:
-    stmt = list_statement(view, stmt, params)
+    stmt = list_statement(view, stmt, params, relation_scope=relation_scope)
     total = await count_rows(session, stmt)
     pages = max(1, ceil(total / params.size))
     if params.page > pages:

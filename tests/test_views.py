@@ -144,6 +144,18 @@ def test_relation_in_sortable_is_rejected() -> None:
         Bad()
 
 
+@pytest.mark.parametrize(
+    "name", ["group.missing", "group.users.email", "posts.title", "email.name"]
+)
+def test_invalid_related_search_column_is_rejected(name: str) -> None:
+    class Bad(ModelView[User]):
+        model = User
+        searchable = (name,)
+
+    with pytest.raises(ValueError, match="is not a column or a to-one relation column"):
+        Bad()
+
+
 def test_default_sort_must_be_sortable() -> None:
     class Bad(ModelView[User]):
         model = User

@@ -147,9 +147,24 @@ class ModelView[T]:
         self.sort_names = self.sortable or tuple(
             f.name for f in self.list_fields if isinstance(f, Field)
         )
-        for name in (*self.searchable, *self.sort_names):
-            if not isinstance(self.fields.get(name), Field):
-                raise ValueError(f"{type(self).__name__}: {name!r} is not a column")
+        self.related_query_columns: dict[str, tuple[RelationField, str]] = {}
+        for name in dict.fromkeys((*self.searchable, *self.sort_names)):
+            if isinstance(self.fields.get(name), Field):
+                continue
+            relation, _, column = name.partition(".")
+            field = self.fields.get(relation)
+            if (
+                isinstance(field, RelationField)
+                and not field.multiple
+                and column in inspect(field.target).column_attrs
+            ):
+                self.related_query_columns[name] = (field, column)
+                continue
+            raise ValueError(f"{owner}: {name!r} is not a column or a to-one relation column")
+        self.sort_headers: dict[str, str] = {}
+        for name in self.sort_names:
+            relation_column = self.related_query_columns.get(name)
+            self.sort_headers.setdefault(relation_column[0].name if relation_column else name, name)
         if self.default_sort is not None and self.default_sort[0] not in self.sort_names:
             raise ValueError(f"{type(self).__name__}: {self.default_sort[0]!r} is not sortable")
         self.formatted = frozenset(

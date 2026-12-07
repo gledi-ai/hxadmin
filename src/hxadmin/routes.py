@@ -3,6 +3,7 @@ from base64 import b64encode
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
@@ -194,7 +195,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         """
         filters = visible_filters(admin, request, view.filters)
         params = parse_list_params(request, view, query=query, filters=filters)
-        result = await run_list(session, view, view.get_query(request), params)
+        result = await run_list(
+            session,
+            view,
+            view.get_query(request),
+            params,
+            relation_scope=partial(admin.relation_scope, request),
+        )
         labels = await relation_labels(
             admin, request, session, filters, params.filters, with_options=panel
         )
@@ -385,7 +392,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 if view.searchable and view.is_visible(request) and view.is_accessible(request)
             ][:8]
             for view in views:
-                stmt = apply_search(view.get_query(request), view, q).limit(5)
+                stmt = apply_search(
+                    view.get_query(request),
+                    view,
+                    q,
+                    relation_scope=partial(admin.relation_scope, request),
+                ).limit(5)
                 rows = (await session.scalars(stmt)).all()
                 if not rows:
                     continue
@@ -1005,7 +1017,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     ) -> HTMLResponse:
         stmt = target.get_query(request).where(relation_filter)
         params = parse_list_params(request, target)
-        result = await run_list(session, target, stmt, params)
+        result = await run_list(
+            session, target, stmt, params, relation_scope=partial(admin.relation_scope, request)
+        )
         return admin.render(
             request,
             "hxadmin/list/_table.html",
@@ -1169,7 +1183,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         else:
             if not target.is_accessible(request):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-            stmt = apply_search(target.get_query(request), target, q)
+            stmt = apply_search(
+                target.get_query(request),
+                target,
+                q,
+                relation_scope=partial(admin.relation_scope, request),
+            )
         stmt = stmt.order_by(*pk_columns)
         if q and (target is None or not target.searchable):
             rows = await _display_matches(session, stmt, q)
@@ -1198,7 +1217,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return await export_response(admin, view, fmt, rows)
         filters = visible_filters(admin, request, view.filters)
         params = parse_list_params(request, view, filters=filters)
-        stmt = list_statement(view, stmt, params)
+        stmt = list_statement(
+            view, stmt, params, relation_scope=partial(admin.relation_scope, request)
+        )
         limit = view.export_max_rows
         if limit is not None and await count_rows(session, stmt) > limit:
             list_url = admin.url(request, f"/{view.identity}/")
