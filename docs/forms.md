@@ -38,11 +38,50 @@ class UserView(ModelView[User]):
 
 Exclude `password_hash` from editable columns and use a [form-only password input](#form-only-fields) to set it through your application's password hashing function.
 
-`widget` changes the HTML input only: `widget="email"` gets the browser's email keyboard and its own check, but the server still accepts any string. Validate on the server in `on_save` (below) or with a database constraint.
+A built-in widget name changes the HTML input only. For example, `widget="email"` enables the browser's email input and check. For server-side checks, use a [custom widget](#custom-widgets), `on_save`, or a database constraint.
 
 Strings arrive stripped of surrounding whitespace. A non-nullable column without a default is required. With a default, an empty input is left to the default on create (leaving `priority` empty on a new task gives it `3`); on edit it is reported as required, except on a text column, where it saves an empty string. `DateTime(timezone=True)` columns receive naive values from the datetime picker.
 
 Each field shows its label (with a red `*` when required), the input, the help text and then the error. The Cancel / Save footer sticks to the bottom of the viewport on long forms; the edit page title carries the row's `#pk`.
+
+## Custom widgets
+
+Use `FormWidget` with `Field` or `ExtraField` to reuse an input template and its server-side rules across model forms. It works with the field types hxadmin already supports. For example, edit a JSON array of tags as comma-separated text.
+
+```python
+from hxadmin import Field, FormWidget, ModelView
+
+
+def parse_tags(raw: str) -> list[str]:
+    return [tag.strip() for tag in raw.split(",") if tag.strip()]
+
+
+def validate_tags(tags: list[str]) -> None:
+    if len(tags) != len(set(tags)):
+        raise ValueError("Each tag must be unique.")
+
+
+tag_editor = FormWidget("widgets/tags.html", parse=parse_tags, validate=validate_tags)
+
+
+class TaskView(ModelView[Task]):
+    model = Task  # This app's Task has a JSON column named tags.
+    form_fields = ("title", Field("tags", "json", widget=tag_editor))
+```
+
+Save this partial as `widgets/tags.html` in the directory passed to `HxAdmin(templates_dir=...)`.
+
+```jinja
+<input id="{{ control_id }}" name="{{ control_name }}" class="{{ control }}"
+       value="{{ value if value is string else (value or [])|join(', ') }}"
+       {% if field.readonly %}readonly{% endif %}
+       {% if error %}aria-invalid="true" aria-describedby="{{ error_id }}"{% endif %}>
+```
+
+- The widget submits one text value under `control_name`, which includes the row prefix in inline forms. Set the input's ID to `control_id` to connect it to hxadmin's label. hxadmin renders the label, help text, and field error around the partial.
+- On initial render, `value` contains the field's initial value. On a rejected submission, it contains the submitted text, with a blank nullable field represented as `None`.
+- `parse` optionally converts the submitted text before hxadmin applies the field type. For JSON, return a Python JSON value such as a list or dict. `validate` optionally checks the typed value. Either callback can raise `ValueError` with a message to show on the field. Missing values and nulls follow the field's usual default and required rules.
+- The widget applies to create and edit forms, including inline child forms and forms opened from related tabs. CSV import uses the column's usual CSV format. Put rules that also apply to CSV in `on_save`. Use a built-in widget for list-cell editing.
 
 ## Organizing forms
 

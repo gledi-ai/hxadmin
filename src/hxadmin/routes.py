@@ -22,7 +22,7 @@ from starlette.responses import HTMLResponse, Response
 from hxadmin.actions import Action, ActionResult
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
-from hxadmin.fields import ExtraField, Field, FileField, FormControl, RelationField
+from hxadmin.fields import ExtraField, Field, FileField, FormControl, FormWidget, RelationField
 from hxadmin.filters import relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
@@ -749,6 +749,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             finally:
                 await files.cleanup(committed=committed)
         shown = await relabel(admin, request, session, fields, raw)
+        readonly_widgets = [
+            f
+            for f in fields
+            if isinstance(f, Field) and f.readonly and isinstance(f.widget, FormWidget)
+        ]
+        shown.update(initial_values(admin, view, None if created else obj, readonly_widgets))
         if not created:
             for field in fields:
                 if isinstance(field, FileField):

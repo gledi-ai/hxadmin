@@ -193,8 +193,8 @@ class ModelView[T]:
             f for f in self.writable_fields if isinstance(f, (Field, RelationField))
         )
         self.import_schema = (
-            build_schema(self.model, mapped_fields)
-            if self.import_columns and len(mapped_fields) != len(self.writable_fields)
+            build_schema(self.model, mapped_fields, custom_widgets=False)
+            if self.import_columns
             else self.create_schema
         )
         self.import_fields = self._resolve_import_fields(mapped_fields)

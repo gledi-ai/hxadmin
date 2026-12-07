@@ -3,7 +3,7 @@ from importlib.metadata import version
 from hxadmin.actions import ActionResult, action
 from hxadmin.admin import HxAdmin
 from hxadmin.audit import define_audit_table
-from hxadmin.fields import ExtraField, Field, FileField, ImageField, RelationField
+from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
 from hxadmin.forms import FormError
 from hxadmin.pages import Page
@@ -24,6 +24,7 @@ __all__ = [
     "FormSection",
     "FormTab",
     "FormTabs",
+    "FormWidget",
     "HxAdmin",
     "ImageField",
     "LocalFileStorage",

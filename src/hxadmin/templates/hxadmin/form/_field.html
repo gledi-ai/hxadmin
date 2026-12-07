@@ -1,5 +1,6 @@
 {% set control_name = field_prefix|default('') ~ field.name %}
 {% set control_id = 'f-' ~ control_name %}
+{% set error_id = control_id ~ '-error' %}
 {% set value = values.get(field.name) %}
 {% set error = errors.fields.get(field.name) %}
 {% set widget = field_widget(field) %}
@@ -7,7 +8,9 @@
 {% set control = 'h-9 ' ~ control_base %}
 <div>
   <label for="{{ control_id }}" class="block text-sm font-medium">{{ field.label }}{% if field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</label>
-  {% if widget == 'file' %}
+  {% if widget == 'custom' %}
+  {% include field.widget.template %}
+  {% elif widget == 'file' %}
   {% if value and file_record_pk is not none %}
   <div class="mt-1 flex flex-wrap items-center gap-2 text-sm">
     <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_file/' ~ field.name) }}" class="break-all text-accent hover:underline">{{ value.rsplit('/', 1)[-1] }}</a>
@@ -73,5 +76,5 @@
   <input id="{{ control_id }}" type="{{ widget }}" name="{{ control_name }}" value="{{ value if value is not none else '' }}" {% if error %}aria-invalid="true"{% endif %} {{ 'readonly' if field.readonly }} {% if field.kind in ('float', 'decimal') %}step="any"{% endif %} class="{{ control }}">
   {% endif %}
   {% if field.help_text %}<p class="mt-1 text-xs text-fg-muted">{{ field.help_text }}</p>{% endif %}
-  {% if error %}<p class="mt-1 flex items-center gap-1 text-xs text-danger">{{ m.icon('circle-x', 'size-3.5 shrink-0') }}{{ error }}</p>{% endif %}
+  {% if error %}<p class="mt-1 flex items-center gap-1 text-xs text-danger"{% if widget == 'custom' %} id="{{ error_id }}"{% endif %}>{{ m.icon('circle-x', 'size-3.5 shrink-0') }}{{ error }}</p>{% endif %}
 </div>

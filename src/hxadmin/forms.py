@@ -6,7 +6,17 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Json, StringConstraints, ValidationError, create_model
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Json,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+    create_model,
+)
 from pydantic import Field as PydField
 from sqlalchemy import BigInteger, Enum, Integer, Select, SmallInteger, String, inspect
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +25,15 @@ from sqlalchemy.types import TypeEngine
 from starlette.datastructures import FormData
 from starlette.requests import Request
 
-from hxadmin.fields import ExtraField, Field, FieldKind, FileField, FormControl, RelationField
+from hxadmin.fields import (
+    ExtraField,
+    Field,
+    FieldKind,
+    FileField,
+    FormControl,
+    FormWidget,
+    RelationField,
+)
 from hxadmin.i18n import current_locale
 from hxadmin.i18n import gettext as _
 from hxadmin.pk import fetch_by_pks, pk_string_for
@@ -49,6 +67,33 @@ def _annotation(field: Field | ExtraField) -> Any:
     return _TYPES[field.kind]
 
 
+def _form_annotation(field: Field | ExtraField, *, custom_widgets: bool) -> Any:
+    annotation = _annotation(field)
+    widget = field.widget
+    if not custom_widgets or not isinstance(widget, FormWidget):
+        return annotation
+    parser = widget.parse
+    if parser is not None:
+
+        def parse_value(value: str | None) -> Any:
+            if value is None:
+                raise ValueError(_("This field is required."))
+            return parser(value)
+
+        if field.kind == "json":
+            annotation = JsonValue  # The parser already returns a Python value.
+        annotation = Annotated[annotation, BeforeValidator(parse_value)]
+    validator = widget.validate
+    if validator is not None:
+
+        def validate_value(value: Any) -> Any:
+            validator(value)
+            return value
+
+        annotation = Annotated[annotation, AfterValidator(validate_value)]
+    return annotation
+
+
 def is_required(field: Field) -> bool:
     """A `Field` with `required=None` is required exactly when its column is non-nullable."""
     return not field.nullable if field.required is None else field.required
@@ -65,11 +110,16 @@ def _bounds(field: Field, type_: TypeEngine[Any] | None) -> dict[str, Any]:
 
 
 def _column_definition(
-    field: Field, type_: TypeEngine[Any] | None, *, nullable_booleans: bool
+    field: Field,
+    type_: TypeEngine[Any] | None,
+    *,
+    nullable_booleans: bool,
+    custom_widgets: bool,
 ) -> tuple[Any, Any]:
-    if field.kind == "bool" and not (nullable_booleans and field.nullable):
+    custom = custom_widgets and isinstance(field.widget, FormWidget)
+    if field.kind == "bool" and not custom and not (nullable_booleans and field.nullable):
         return bool, False
-    annotation = _annotation(field)
+    annotation = _form_annotation(field, custom_widgets=custom_widgets)
     bounds = _bounds(field, type_)
     if not is_required(field):
         return annotation | None, PydField(None, **bounds)
@@ -87,9 +137,9 @@ def _relation_definition(field: RelationField) -> tuple[Any, Any]:
 
 
 def _extra_definition(field: ExtraField) -> tuple[Any, Any]:
-    if field.kind == "bool":
+    if field.kind == "bool" and not isinstance(field.widget, FormWidget):
         return (Literal[True], ...) if field.required else (bool, False)
-    annotation = _annotation(field)
+    annotation = _form_annotation(field, custom_widgets=True)
     if field.widget == "password" and field.kind in _STRING_KINDS:
         annotation = Annotated[str, StringConstraints(strip_whitespace=False)]
     if not field.required:
@@ -100,7 +150,11 @@ def _extra_definition(field: ExtraField) -> tuple[Any, Any]:
 
 
 def build_schema(
-    model: type[Any], fields: Sequence[FormControl], *, nullable_booleans: bool = False
+    model: type[Any],
+    fields: Sequence[FormControl],
+    *,
+    nullable_booleans: bool = False,
+    custom_widgets: bool = True,
 ) -> type[BaseModel]:
     """Build a pydantic model validating raw form values for the given fields."""
     columns = cast(Mapper[Any], inspect(model)).columns
@@ -116,6 +170,7 @@ def build_schema(
                 field,
                 column.type if column is not None else None,
                 nullable_booleans=nullable_booleans,
+                custom_widgets=custom_widgets,
             )
     return create_model(
         f"{model.__name__}Form",
@@ -178,12 +233,12 @@ def parse_form(
             else:
                 raw[field_.name] = _single(form, name) or None
         elif isinstance(field_, ExtraField):
-            if field_.kind == "bool":
+            if field_.kind == "bool" and not isinstance(field_.widget, FormWidget):
                 raw[field_.name] = _single(form, name) == "on"
             else:
                 raw[field_.name] = _single(form, name) or None
         elif isinstance(field_, Field) and not field_.readonly:
-            if field_.kind == "bool":
+            if field_.kind == "bool" and not isinstance(field_.widget, FormWidget):
                 raw[field_.name] = "on" if name in form else False
                 continue
             value = _column_raw(field_, _single(form, name) or "", created=created)
@@ -202,6 +257,8 @@ def csv_column_raw(field_: Field, value: str, raw: dict[str, Any], *, created: b
 
 def _message(error: Mapping[str, Any]) -> str:
     kind = error["type"]
+    if kind == "value_error" and (cause := error.get("ctx", {}).get("error")) is not None:
+        return str(cause)
     if kind in _REQUIRED_TYPES or error.get("input") in (None, ""):
         return _("This field is required.")
     if current_locale() != "en":

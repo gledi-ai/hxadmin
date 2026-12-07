@@ -58,6 +58,15 @@ type Widget = Literal[
 
 
 @dataclass(frozen=True, slots=True)
+class FormWidget:
+    """A reusable input template, with optional parsing and validation for its submitted value."""
+
+    template: str
+    parse: Callable[[str], Any] | None = None
+    validate: Callable[[Any], None] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Field:
     """A form/list column.
 
@@ -79,7 +88,7 @@ class Field:
     required: bool | None = None
     default: Any = None
     choices: tuple[tuple[str, str], ...] = ()
-    widget: Widget | None = None
+    widget: Widget | FormWidget | None = None
     help_text: str | None = None
     readonly: bool = False
 
@@ -97,7 +106,7 @@ class ExtraField:
     label: str = ""
     required: bool = False
     choices: tuple[tuple[str, str], ...] = ()
-    widget: Widget | None = None
+    widget: Widget | FormWidget | None = None
     help_text: str | None = None
     readonly: ClassVar[bool] = False
 
@@ -203,12 +212,14 @@ _HALF_WIDGETS: frozenset[str] = frozenset(
 )
 
 
-def field_widget(field: FormControl) -> Widget | Literal["relation", "file"]:
+def field_widget(field: FormControl) -> Widget | Literal["relation", "file", "custom"]:
     """The widget a form renders for `field`: its override, else the default for its kind."""
     if isinstance(field, RelationField):
         return "relation"
     if isinstance(field, FileField):
         return "file"
+    if isinstance(field.widget, FormWidget):
+        return "custom"
     return field.widget or default_widget(field.kind)
 
 

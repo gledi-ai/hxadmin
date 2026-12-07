@@ -152,7 +152,9 @@ def parse_import(
             required = [name for name in view.import_match_fields if name not in columns]
             if not required and set(columns) == set(view.import_match_fields):
                 raise CsvImportError(_("Include at least one column to update."))
-            schema = build_schema(view.model, [f for f in fields if f.name in columns])
+            schema = build_schema(
+                view.model, [f for f in fields if f.name in columns], custom_widgets=False
+            )
         else:
             schema = view.import_schema
             required = [
