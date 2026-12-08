@@ -143,3 +143,22 @@ class UserView(ModelView[User]):
 ```
 
 A disallowed action is not rendered anywhere, and its routes answer 403. `request.state.hxadmin_user` is the value your `auth` dependency returned; with the `auth` from [Getting started](getting-started.md), which returns a plain dict, `.is_superuser` would raise, so check whatever your `auth` returns.
+
+### Permissions per action target
+
+Use `is_record_action_allowed` to narrow an allowed action to specific records. For example, a team member may see all their team's tasks but use `mark_done` only on tasks assigned to them.
+
+```python
+class TaskView(ModelView[Task]):
+    model = Task
+
+    def is_record_action_allowed(self, request: Request, name: str, obj: Task) -> bool:
+        user = request.state.hxadmin_user
+        return name != "mark_done" or user.is_superuser or obj.assignee_id == user.id
+```
+
+The hook is synchronous and can run when rendering each row. Use loaded attributes, such as `assignee_id`. The built-in list and detail menus hide denied row actions. Both GET and POST routes check permissions again on the scoped record before invoking the handler. If permission is denied on a visible record, the route answers 403.
+
+Bulk actions stay visible according to `is_action_allowed`. The server checks every selected record it can still resolve through `get_query`. A single record denial returns 403 for the whole bulk action before any rows are changed or audited. Records that are no longer in scope follow the normal [selection rules](#where-actions-appear).
+
+For custom templates, filter `view.permitted_actions(request, bulk=False)` using `view.is_record_action_allowed(request, action.name, obj)`. If your handler requires an invariant to hold through concurrent writes, enforce it in the handler's database operation as well. The record hook covers the action targets. Your handler owns any additional records it loads or writes.

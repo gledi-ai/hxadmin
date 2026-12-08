@@ -27,11 +27,13 @@ from hxadmin.filters import relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
     FormErrors,
+    PreparedValues,
     apply,
     build_schema,
     form_relations,
     initial_values,
     parse_form,
+    prepare_values,
     relabel,
     resolve_relation,
     validate,
@@ -69,9 +71,10 @@ from hxadmin.query import (
     with_relations,
 )
 from hxadmin.toasts import Toast, hx_trigger
-from hxadmin.uploads import FileChanges, file_name, read_model_form
+from hxadmin.uploads import FileChanges, PreparedFile, file_name, prepare_files, read_model_form
 from hxadmin.users import refresh_user
 from hxadmin.views import ModelView, RecordOperation
+from hxadmin.write_policy import WriteParent, WriteProposal
 
 if TYPE_CHECKING:
     from hxadmin.admin import HxAdmin
@@ -89,6 +92,16 @@ class _RelatedCreate:
     list_url: str
     parent_url: str
     inline: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedWrite:
+    assignments: PreparedValues
+    files: tuple[PreparedFile, ...]
+
+
+def _has_write_policy(view: ModelView[Any]) -> bool:
+    return type(view).validate_write is not ModelView.validate_write
 
 
 def _bind_parent(obj: Any, parent: Any, relationship: RelationshipProperty[Any]) -> None:
@@ -205,6 +218,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         labels = await relation_labels(
             admin, request, session, filters, params.filters, with_options=panel
         )
+        candidates = view.permitted_actions(request, bulk=False)
+        row_actions_by_pk: dict[str, tuple[Action, ...]] = {}
+        if candidates:
+            for obj in result.rows:
+                actions = tuple(
+                    action
+                    for action in candidates
+                    if view.is_record_action_allowed(request, action.name, obj)
+                )
+                if actions:
+                    row_actions_by_pk[view.pk_of(obj)] = actions
         return {
             "view": view,
             "result": result,
@@ -213,6 +237,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             "filters": filters,
             "filter_options": labels,
             "htmx": _is_htmx(request),
+            "row_actions_by_pk": row_actions_by_pk,
         }
 
     async def _detail_context(
@@ -244,6 +269,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             "view": view,
             "obj": obj,
             "scalar_fields": scalar_fields,
+            "row_actions": tuple(
+                action
+                for action in view.permitted_actions(request, bulk=False)
+                if view.is_record_action_allowed(request, action.name, obj)
+            ),
             "collections": collections,
             "active_collection": request.query_params.get("tab"),
             "history_url": (
@@ -573,6 +603,39 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         await view.on_save_form(request, session, obj, created=created, extra=extra)
         await view.on_save(request, session, obj, created=created)
 
+    async def _prepare_write(
+        request: Request,
+        session: AsyncSession,
+        view: ModelView[Any],
+        obj: Any | None,
+        values: Mapping[str, Any],
+        fields: Sequence[FormControl],
+        *,
+        form: FormData | None = None,
+        prefix: str = "",
+        parent: WriteParent | None = None,
+    ) -> _PreparedWrite:
+        try:
+            assignments = await prepare_values(admin, request, session, view, values, fields)
+        except LookupError as exc:
+            raise FormError(_("Unknown selection."), field=str(exc)) from exc
+        files = (
+            await prepare_files(session, obj, fields, form, created=obj is None, prefix=prefix)
+            if form is not None
+            else ()
+        )
+        view.validate_write(
+            request,
+            obj,
+            WriteProposal(
+                values=assignments.values,
+                extra=assignments.extra,
+                files={file.field.name: file.intent for file in files},
+                parent=parent,
+            ),
+        )
+        return _PreparedWrite(assignments, files)
+
     async def _save_inline(
         request: Request,
         session: AsyncSession,
@@ -580,6 +643,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         change: InlineChange,
         form: FormData,
         files: FileChanges,
+        prepared: _PreparedWrite | None,
     ) -> None:
         group, row = change.group, change.row
         view = group.view
@@ -591,14 +655,22 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             actor_id = await session.run_sync(lambda _: audit.actor_id(request.state.hxadmin_user))
             if not created:
                 before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-        try:
-            await apply(admin, request, session, view, obj, change.values, row.fields)
-        except LookupError as exc:
-            raise FormError(_("Unknown selection."), field=str(exc)) from exc
+        if prepared is None:
+            try:
+                await apply(admin, request, session, view, obj, change.values, row.fields)
+            except LookupError as exc:
+                raise FormError(_("Unknown selection."), field=str(exc)) from exc
+        else:
+            prepared.assignments.apply(obj)
         if created:
             session.add(obj)
             await session.run_sync(lambda _: _bind_parent(obj, parent, group.relationship))
-        await files.apply(session, obj, row.fields, form, created=created, prefix=f"{row.marker}.")
+        if prepared is None:
+            await files.apply(
+                session, obj, row.fields, form, created=created, prefix=f"{row.marker}."
+            )
+        else:
+            await files.apply_prepared(session, obj, prepared.files, created=created)
         await _run_save_hooks(
             request, session, view, obj, row.fields, change.values, created=created
         )
@@ -673,11 +745,42 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             committed = False
             current_change: InlineChange | None = None
             try:
-                try:
-                    await apply(admin, request, session, view, obj, values, fields)
-                except LookupError as exc:
-                    raise FormError(_("Unknown selection."), field=str(exc)) from exc
-                await files.apply(session, obj, fields, form, created=created)
+                prepared_inlines: dict[str, _PreparedWrite] = {}
+                if _has_write_policy(view) or any(_has_write_policy(c.group.view) for c in changes):
+                    existing = None if created else obj
+                    parent = (
+                        WriteParent(related_create.relationship.key, related_create.parent, {})
+                        if related_create is not None
+                        else None
+                    )
+                    prepared = await _prepare_write(
+                        request, session, view, existing, values, fields, form=form, parent=parent
+                    )
+                    for change in changes:
+                        current_change = change
+                        row = change.row
+                        prepared_inlines[row.marker] = await _prepare_write(
+                            request,
+                            session,
+                            change.group.view,
+                            row.obj,
+                            change.values,
+                            row.fields,
+                            form=form,
+                            prefix=f"{row.marker}.",
+                            parent=WriteParent(
+                                change.group.name, existing, prepared.assignments.values
+                            ),
+                        )
+                    current_change = None
+                    prepared.assignments.apply(obj)
+                    await files.apply_prepared(session, obj, prepared.files, created=created)
+                else:
+                    try:
+                        await apply(admin, request, session, view, obj, values, fields)
+                    except LookupError as exc:
+                        raise FormError(_("Unknown selection."), field=str(exc)) from exc
+                    await files.apply(session, obj, fields, form, created=created)
                 if created:
                     session.add(obj)
                 if related_create is not None:
@@ -697,7 +800,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     await session.flush()
                     for change in changes:
                         current_change = change
-                        await _save_inline(request, session, obj, change, form, files)
+                        await _save_inline(
+                            request,
+                            session,
+                            obj,
+                            change,
+                            form,
+                            files,
+                            prepared_inlines.get(change.row.marker),
+                        )
                 current_change = None
                 pk = view.pk_of(obj)
                 listing = None
@@ -885,6 +996,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         active_row: CsvRow | None = None
         committing = False
         fields = view.import_update_fields if update else view.import_fields
+        submitted_fields = [field for field in fields if field.name in columns]
+        use_policy = _has_write_policy(view)
         seen: set[str] = set()
         try:
             with guard_commit(session, operation="a CSV import"):
@@ -899,10 +1012,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             )
                     else:
                         obj = view.model()
-                    try:
-                        await apply(admin, request, session, view, obj, row.values, fields)
-                    except LookupError as exc:
-                        raise FormError(_("Unknown selection."), field=str(exc)) from exc
+                    if use_policy:
+                        prepared = await _prepare_write(
+                            request, session, view, obj if update else None, row.values, fields
+                        )
+                        prepared.assignments.apply(obj)
+                    else:
+                        try:
+                            await apply(admin, request, session, view, obj, row.values, fields)
+                        except LookupError as exc:
+                            raise FormError(_("Unknown selection."), field=str(exc)) from exc
                     if not update:
                         session.add(obj)
                     transaction = session.get_transaction()
@@ -917,7 +1036,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             await session.commit()
         except (IntegrityError, DataError, FormError) as exc:
             await _rollback(request, session)
-            errors = _save_errors(exc, view.writable_fields)
+            errors = _save_errors(exc, submitted_fields if use_policy else view.writable_fields)
             message = _("No records were updated.") if update else _("No records were imported.")
             if active_row is not None and not committing:
                 active_row.errors = errors
@@ -962,8 +1081,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
         fields = view.import_update_fields if update else view.import_fields
         relations = [field for field in fields if isinstance(field, RelationField)]
+        submitted_fields = [field for field in fields if field.name in columns]
+        use_policy = _has_write_policy(view)
         seen: set[str] = set()
         for row in rows:
+            obj = None
             if update and not row.errors:
                 try:
                     obj = await update_target(request, session, view, row, seen, confirm=False)
@@ -974,8 +1096,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     )
                 except FormError as exc:
                     row.errors = FormErrors(form=exc.message)
+            prepared_for_policy = use_policy and not row.errors
+            if prepared_for_policy:
+                try:
+                    await _prepare_write(request, session, view, obj, row.values, fields)
+                except FormError as exc:
+                    row.errors = _save_errors(exc, submitted_fields)
             for field in relations:
-                if field.name in row.values:
+                if not prepared_for_policy and field.name in row.values:
                     try:
                         await resolve_relation(
                             admin, request, session, field, row.values[field.name]
@@ -1269,6 +1397,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 return _toast_only(400, empty)
             list_url = admin.url(request, f"/{view.identity}/")
             return admin.redirect(request, _list_return_url(request, list_url), toast=empty)
+        if any(not view.is_record_action_allowed(request, name, obj) for obj in objs):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return await _run_action(request, session, view, declared, objs, None)
 
     @router.api_route("/{identity}/{pk}/action/{name}", methods=["GET", "POST"], name="row_action")
@@ -1283,6 +1413,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         declared = _declared(view, name, request, bulk=False)
         data = await _action_input(request)
         obj = await _object(request, session, view, pk)
+        if not view.is_record_action_allowed(request, name, obj):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         from_detail = view.allows_operation(request, "view") and data.get("_from") != "list"
         return await _run_action(request, session, view, declared, obj, pk if from_detail else None)
 
@@ -1401,7 +1533,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             lambda _: audit.actor_id(request.state.hxadmin_user)
                         )
                         before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-                    await apply(admin, request, session, view, obj, values, fields)
+                    if _has_write_policy(view):
+                        prepared = await _prepare_write(request, session, view, obj, values, fields)
+                        prepared.assignments.apply(obj)
+                    else:
+                        await apply(admin, request, session, view, obj, values, fields)
                     with guard_commit(session, operation="a list edit"):
                         await _run_save_hooks(
                             request, session, view, obj, fields, values, created=False

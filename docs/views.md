@@ -74,6 +74,7 @@ After saving, the tab refreshes with the related list.
 | `format_<column>(obj)` | Display override for one column, used in lists, detail and export |
 | `display(obj)` | Label of a row (default: `str(obj)` if the model defines `__str__`, otherwise the name and primary key, like `Task 3`) |
 | `on_save_form(request, session, obj, *, created, extra)` | Receives validated [form-only values](forms.md#form-only-fields) before `on_save` on interactive create and edit |
+| `validate_write(request, obj, proposal)` | Reject [proposed writes](forms.md#validating-proposed-writes) before assignment |
 | `on_save(request, session, obj, *, created)` | Runs before commit on create and edit; see [Forms](forms.md#saving) |
 | `on_delete(request, session, obj)` | Runs before delete |
 | `is_visible(request)` | Show the view in the sidebar, dashboard and command palette |
@@ -82,6 +83,7 @@ After saving, the tab refreshes with the related list.
 | `is_record_operation_allowed(request, operation, obj)` | Allow the current user to edit or delete a specific record |
 | `is_history_allowed(request)` | Allow an authorized detail viewer to read [Audit history](audit.md#access-and-retention) |
 | `is_action_allowed(request, name)` | Allow one action; see [Actions](actions.md#permissions) |
+| `is_record_action_allowed(request, name, obj)` | Allow a custom action on a particular [record](actions.md#permissions-per-action-target) |
 
 `request.state.hxadmin_user` is whatever your `auth` dependency returned, so the hooks can decide per user. The examples below assume the `auth` from [Auth and sessions](auth.md#auth), which returns the signed-in `User` row.
 
@@ -106,7 +108,7 @@ class TaskView(ModelView[Task]):
 
 Everything that reads rows goes through `get_query`: the list and its count, the detail page, edit and delete, row and bulk actions, export, the dashboard count, the command palette, and the relation comboboxes and filters of other views that point at `Task`. A row outside the query answers 404, so a user cannot reach it by guessing its URL either.
 
-`get_query` scopes reads, not writes: a non-superuser can still create a task assigned to someone else, after which it disappears from their list. Guard that in `on_save` with a `FormError` if it matters.
+`get_query` sets the row scope for lookups. To require new tasks to be assigned to the current user, validate the assignment with [`validate_write`](forms.md#validating-proposed-writes).
 
 Keep `get_query` a plain `select(...)` of the model, narrowed with `where` (and `options` or `join` as needed). hxadmin adds its own search, filters, order and pagination on top. An `order_by` in it orders the list while no column is sorted (with the primary key as tie-breaker); sorting a column, or a `default_sort`, replaces it.
 
@@ -182,7 +184,7 @@ class TaskView(ModelView[Task]):
 
 The hook is synchronous and defaults to allowing the operation. Use loaded attributes such as scalar columns, since the hook also runs when rendering each row. The view-level operation must be enabled and allowed, and the record must be in scope for `get_query`. An in-scope record denied by the hook returns 403 on direct edit and delete requests, including list-cell edits and downloads attached to the edit form.
 
-The hook sees the existing record before submitted values are applied. Use `on_save` to validate proposed changes, such as whether a user may reassign a task. It also gates edits to existing children in inline forms and CSV updates. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hook](actions.md#permissions).
+The hook sees the existing record before submitted values are applied. It also gates edits to existing children in inline forms and CSV updates. Use [`validate_write`](forms.md#validating-proposed-writes) for rules about submitted changes, such as who may reassign a task. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hooks](actions.md#permissions).
 
 ### Async and relations
 

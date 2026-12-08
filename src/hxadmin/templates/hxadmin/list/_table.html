@@ -20,10 +20,10 @@
 {% set hx = 'hx-target="closest .hx-list"' ~ (' hx-push-url="true"' if push_url else '') %}
 {% set export_formats = view.permitted_export_formats(request) if push_url else () %}
 {% set selectable = push_url and (view.permitted_actions(request, bulk=True) or export_formats) %}
-{% set row_actions = view.permitted_actions(request, bulk=False) if push_url else () %}
+{% set row_actions_by_pk = row_actions_by_pk|default({}) %}
 {% set can_edit = view.allows_operation(request, 'edit') %}
 {% set editable = view.list_edit_fields if push_url and can_edit else {} %}
-{% set actions = can_edit or view.allows_operation(request, 'delete') or row_actions %}
+{% set actions = can_edit or view.allows_operation(request, 'delete') or row_actions_by_pk %}
 {% if related_create_url %}
 <div class="mb-3 flex justify-end">
   {{ m.button(gettext('Add %(model)s', model=view.name|lower), 'primary', icon='plus', href=related_create_url, attrs={'hx-get': related_create_url, 'hx-target': 'closest .hx-list'}) }}
@@ -78,7 +78,7 @@
           <span class="truncate font-medium">{{ m.cell(view, primary, view.cell(obj, primary.name), link=primary.name in view.list_relation_links) }}</span>
           {% endif %}
           {% endcall %}
-          {% if actions %}{{ m.row_menu(view, obj, row_actions, id_prefix='card-') }}{% endif %}
+          {% if actions %}{{ m.row_menu(view, obj, row_actions_by_pk.get(view.pk_of(obj), ()), id_prefix='card-') }}{% endif %}
         </div>
         {% if details %}
         <dl class="mt-1.5 space-y-1 text-sm">
@@ -136,7 +136,7 @@
         {% endfor %}
         {% if view.stretch_name is none %}<td aria-hidden="true" class="p-0"></td>{% endif %}
         {% if actions %}
-        <td class="px-3 py-2 text-right">{{ m.row_menu(view, obj, row_actions) }}</td>
+        <td class="px-3 py-2 text-right">{{ m.row_menu(view, obj, row_actions_by_pk.get(view.pk_of(obj), ())) }}</td>
         {% endif %}
       </tr>
       {% endfor %}

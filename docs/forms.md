@@ -97,15 +97,19 @@ class ProjectView(ModelView[Project]):
     form_fields = ("name", "description", "members")
     form_inlines = ("tasks",)
     form_layout = (
-        FormTabs("Project settings", (
-            FormTab("Overview", (
-                FormRow(("name", "members")),
-                "description",
-            )),
-            FormTab("Work", (
-                FormSection("Plan tasks", ("tasks",), collapsed=False),
-            )),
-        )),
+        FormTabs(
+            "Project settings",
+            (
+                FormTab(
+                    "Overview",
+                    (
+                        FormRow(("name", "members")),
+                        "description",
+                    ),
+                ),
+                FormTab("Work", (FormSection("Plan tasks", ("tasks",), collapsed=False),)),
+            ),
+        ),
     )
 ```
 
@@ -241,6 +245,35 @@ Date, datetime and time fields use a vendored [Air Datepicker](https://air-datep
 ```
 
 `date_input(name, value=None, kind="date" | "datetime" | "time", id=None, required=False, error=False, readonly=False, form=None, class="", value_class="")`: `class` styles the visible input, `value_class` goes on the hidden one, and `form` sets the hidden input's `form=` attribute. Every change fires a bubbling `change` event on the hidden input. Inside a popover, the calendar opens within it on click or ArrowDown.
+
+## Validating proposed writes
+
+Override `validate_write(request, obj, proposal)` to authorize a proposed change before it is applied. A create receives `obj=None`. An edit receives the existing record. For example, retain the current assignee unless the user can reassign tasks:
+
+```python
+from starlette.requests import Request
+
+from hxadmin import FormError, ModelView, WriteProposal
+from myapp.models import Task
+
+
+class TaskView(ModelView[Task]):
+    model = Task
+
+    def validate_write(self, request: Request, obj: Task | None, proposal: WriteProposal) -> None:
+        if obj is None or request.state.hxadmin_user.is_superuser:
+            return
+        current = str(obj.assignee_id) if obj.assignee_id is not None else None
+        if proposal.values.get("assignee", current) != current:
+            raise FormError("Only a manager can change the assignee.", field="assignee")
+```
+
+- `proposal.values` contains parsed, writable values the operation will assign. Scalars use the Python types assigned to the model. Relationships use primary-key strings, tuples of keys for collections, or `None` for a cleared to-one relationship. An omitted field keeps its existing value on edit or its default on create. An unchanged value may still be present on a submitted form.
+- `proposal.extra` contains validated form-only values. Treat them as sensitive.
+- `proposal.files` maps each file field with a change to `"upload"`, `"replace"`, or `"remove"`. Use file validators for checks that need the filename or contents.
+- `proposal.parent` describes the server-supplied parent context for a related or inline write. It has the parent-side `relationship` name, a `record` when the parent already exists, and the parent's proposed `values` when the submission writes it too.
+
+The hook runs on standalone and related forms, inline child forms, list-cell edits, and [CSV imports](import.md#validating-proposed-writes). Keep the hook synchronous and free of side effects. Read the loaded record and proposal and raise `FormError` to display a field or form error. A rejected inline write prevents the form from starting save hooks or file storage work. Use `on_save` for application-owned mutations after authorization.
 
 ## Saving
 

@@ -105,7 +105,8 @@ vendor/update: ## Update vendored libraries (make vendor/update htmx.org alpinej
 
 demo demo/orm: ## Run the ORM demo with reload on http://127.0.0.1:8001/admin/
 	@printf '%s\n' 'Open: http://127.0.0.1:8001/admin/' \
-		'Full access: ada@example.com, grace@example.com, or linus@example.com' \
+		'Full access: ada@example.com or linus@example.com' \
+		'Delegated task access: grace@example.com' \
 		'Read-only in French: staff@example.com' 'Password: demo'
 	$(UV) run --locked --group demo python -m demos.orm
 

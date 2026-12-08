@@ -1,8 +1,9 @@
 import io
 import logging
 import struct
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -20,6 +21,7 @@ from hxadmin.fields import FileField, FormControl, ImageField
 from hxadmin.forms import FormError
 from hxadmin.i18n import gettext as _
 from hxadmin.storage import FileStorage
+from hxadmin.write_policy import FileWriteIntent
 
 MAX_FORM_BYTES = 64 * 1024 * 1024
 _IMAGE_FORMATS = ("AVIF", "BMP", "GIF", "JPEG", "PNG", "TIFF", "WEBP")
@@ -115,6 +117,73 @@ async def _upload_content(field: FileField, upload: UploadFile, filename: str) -
     return content
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedFile:
+    field: FileField
+    previous: str | None
+    upload: UploadFile | None
+
+    @property
+    def intent(self) -> FileWriteIntent:
+        if self.upload is None:
+            return "remove"
+        return "replace" if self.previous else "upload"
+
+
+async def _file_changes(
+    session: AsyncSession,
+    obj: Any,
+    fields: Sequence[FormControl],
+    form: FormData,
+    *,
+    created: bool,
+    prefix: str,
+) -> AsyncIterator[PreparedFile]:
+    for field in fields:
+        if not isinstance(field, FileField):
+            continue
+        uploads = form.getlist(prefix + field.name)
+        if uploads == [""]:
+            uploads = []
+        if len(uploads) > 1 or (uploads and not isinstance(uploads[0], UploadFile)):
+            raise FormError(_("Choose one file to upload."), field=field.name)
+        upload = uploads[0] if uploads and isinstance(uploads[0], UploadFile) else None
+        remove = form.get(f"{prefix}_hx_remove.{field.name}") == "on"
+        previous = (
+            None
+            if created
+            else await session.run_sync(lambda _, name=field.name: getattr(obj, name))
+        )
+        if upload is None or not upload.filename:
+            if (created and field.required) or (remove and not field.nullable):
+                raise FormError(_("This field is required."), field=field.name)
+            if remove and previous:
+                yield PreparedFile(field, previous, None)
+        else:
+            if remove:
+                raise FormError(_("Choose either replacement or removal."), field=field.name)
+            yield PreparedFile(field, previous, upload)
+
+
+async def prepare_files(
+    session: AsyncSession,
+    obj: Any,
+    fields: Sequence[FormControl],
+    form: FormData,
+    *,
+    created: bool,
+    prefix: str = "",
+) -> tuple[PreparedFile, ...]:
+    """Validate upload intent without reading or storing file contents."""
+    prepared = [
+        change
+        async for change in _file_changes(
+            session, obj, fields, form, created=created, prefix=prefix
+        )
+    ]
+    return tuple(prepared)
+
+
 class FileChanges:
     """Compensate for storage writes when the database save fails."""
 
@@ -136,58 +205,55 @@ class FileChanges:
         created: bool,
         prefix: str = "",
     ) -> None:
-        for field in fields:
-            if not isinstance(field, FileField):
-                continue
-            uploads = form.getlist(prefix + field.name)
-            if uploads == [""]:
-                uploads = []
-            if len(uploads) > 1 or (uploads and not isinstance(uploads[0], UploadFile)):
-                raise FormError(_("Choose one file to upload."), field=field.name)
-            upload = uploads[0] if uploads and isinstance(uploads[0], UploadFile) else None
-            remove = form.get(f"{prefix}_hx_remove.{field.name}") == "on"
-            previous = (
-                None
-                if created
-                else await session.run_sync(lambda _, name=field.name: getattr(obj, name))
-            )
-            if upload is None or not upload.filename:
-                if (created and field.required) or (remove and not field.nullable):
-                    raise FormError(_("This field is required."), field=field.name)
-                if not remove or not previous:
-                    continue
-                key = None
-            else:
-                if remove:
-                    raise FormError(_("Choose either replacement or removal."), field=field.name)
-                filename = file_name(upload.filename)
-                content = await _upload_content(field, upload, filename)
-                # Keep the storage write and its registration together under cancellation.
-                with CancelScope(shield=True):
-                    try:
-                        key = await field.storage.save(filename, content)
-                    except OSError as exc:
-                        logger.warning(
-                            "Upload storage write failed for field %s", field.name, exc_info=True
-                        )
-                        raise FormError(
-                            _("The file could not be stored."), field=field.name
-                        ) from exc
-                    self._added.append((field.storage, key))
-            column = inspect(obj, raiseerr=True).mapper.columns[field.name]
-            if (
-                key
-                and isinstance(column.type, String)
-                and column.type.length
-                and len(key) > column.type.length
-            ):
-                raise FormError(_("The storage key exceeds the column length."), field=field.name)
-            if created:
-                setattr(obj, field.name, key)
-            else:
-                await self._replace(session, obj, field, previous, key)
-                if previous:
-                    self._replaced.append((field.storage, previous))
+        async for change in _file_changes(
+            session, obj, fields, form, created=created, prefix=prefix
+        ):
+            await self._apply_file(session, obj, change, created=created)
+
+    async def apply_prepared(
+        self,
+        session: AsyncSession,
+        obj: Any,
+        prepared: Sequence[PreparedFile],
+        *,
+        created: bool,
+    ) -> None:
+        for change in prepared:
+            await self._apply_file(session, obj, change, created=created)
+
+    async def _apply_file(
+        self, session: AsyncSession, obj: Any, change: PreparedFile, *, created: bool
+    ) -> None:
+        field = change.field
+        upload = change.upload
+        key = None
+        if upload is not None:
+            filename = file_name(upload.filename or "")
+            content = await _upload_content(field, upload, filename)
+            # Keep the storage write and its registration together under cancellation.
+            with CancelScope(shield=True):
+                try:
+                    key = await field.storage.save(filename, content)
+                except OSError as exc:
+                    logger.warning(
+                        "Upload storage write failed for field %s", field.name, exc_info=True
+                    )
+                    raise FormError(_("The file could not be stored."), field=field.name) from exc
+                self._added.append((field.storage, key))
+        column = inspect(obj, raiseerr=True).mapper.columns[field.name]
+        if (
+            key
+            and isinstance(column.type, String)
+            and column.type.length
+            and len(key) > column.type.length
+        ):
+            raise FormError(_("The storage key exceeds the column length."), field=field.name)
+        if created:
+            setattr(obj, field.name, key)
+        else:
+            await self._replace(session, obj, field, change.previous, key)
+            if change.previous:
+                self._replaced.append((field.storage, change.previous))
 
     async def _replace(
         self,

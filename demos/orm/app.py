@@ -5,7 +5,7 @@ from typing import Annotated, ClassVar
 
 from fastapi import Depends, FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
@@ -28,6 +28,7 @@ from hxadmin import (
     ModelOperation,
     ModelView,
     Page,
+    WriteProposal,
     action,
     define_audit_table,
 )
@@ -68,8 +69,9 @@ admin = HxAdmin(
 )
 LOGIN_NOTE = (
     f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access in French. "
-    f"Password for both is {DEMO_PASSWORD!r}."
+    f"Sign in as grace@example.com to try delegated task access. Password is {DEMO_PASSWORD!r}."
 )
+TASK_OPERATOR_EMAIL = "grace@example.com"
 
 
 @app.get("/login", response_model=None)
@@ -107,7 +109,10 @@ async def logout(request: Request) -> RedirectResponse:
 
 class DemoPermissions:
     def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
-        return operation == "view" or request.state.hxadmin_user.email != STAFF_EMAIL
+        return operation == "view" or request.state.hxadmin_user.email not in {
+            STAFF_EMAIL,
+            TASK_OPERATOR_EMAIL,
+        }
 
     def is_action_allowed(self, request: Request, name: str) -> bool:
         return self.is_operation_allowed(request, "edit")
@@ -175,6 +180,38 @@ class TaskView(DemoPermissions, ModelView[Task]):
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {
         "status": {"todo": "neutral", "doing": "accent", "done": "success"}
     }
+
+    def get_query(self, request: Request) -> Select[Task]:
+        stmt = super().get_query(request)
+        user = request.state.hxadmin_user
+        if user.email == TASK_OPERATOR_EMAIL:
+            return stmt.where(Task.project.has(Project.members.any(User.id == user.id)))
+        return stmt
+
+    def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
+        if request.state.hxadmin_user.email == TASK_OPERATOR_EMAIL:
+            return operation in ("view", "edit")
+        return super().is_operation_allowed(request, operation)
+
+    def is_record_action_allowed(self, request: Request, name: str, obj: Task) -> bool:
+        user = request.state.hxadmin_user
+        return user.email != TASK_OPERATOR_EMAIL or obj.assignee_id == user.id
+
+    def validate_write(self, request: Request, obj: Task | None, proposal: WriteProposal) -> None:
+        user = request.state.hxadmin_user
+        if user.email != TASK_OPERATOR_EMAIL or obj is None:
+            return
+        assignee = str(obj.assignee_id) if obj.assignee_id is not None else None
+        if proposal.values.get("assignee", assignee) != assignee:
+            raise FormError("Only a manager can change the assignee.", field="assignee")
+        if proposal.values.get("project", str(obj.project_id)) != str(obj.project_id):
+            raise FormError("Only a manager can change the project.", field="project")
+        if (
+            proposal.values.get("status") == TaskStatus.done
+            and obj.status != TaskStatus.done
+            and obj.assignee_id != user.id
+        ):
+            raise FormError("You can only complete tasks assigned to you.", field="status")
 
     async def on_save(
         self, request: Request, session: AsyncSession, obj: Task, *, created: bool

@@ -30,6 +30,7 @@ from hxadmin.pk import pk_clauses_for, pk_string_for
 if TYPE_CHECKING:
     from hxadmin.forms import FormErrors
     from hxadmin.inlines import InlineGroup
+    from hxadmin.write_policy import WriteProposal
 
 type SortDir = Literal["asc", "desc"]
 type BadgeTone = Literal["neutral", "accent", "success", "warning", "danger"]
@@ -472,6 +473,10 @@ class ModelView[T]:
     def badge_tone(self, name: str, raw: object) -> BadgeTone:
         return self.badges.get(name, {}).get(str(raw), "neutral")
 
+    def validate_write(self, request: Request, obj: T | None, proposal: WriteProposal) -> None:
+        """Raise FormError to reject a proposed form or CSV write before assignment."""
+        return None
+
     async def on_save(
         self, request: Request, session: AsyncSession, obj: T, *, created: bool
     ) -> None:
@@ -536,6 +541,10 @@ class ModelView[T]:
 
     def is_action_allowed(self, request: Request, name: str) -> bool:
         """Whether the current user may run action `name`; disallowed actions are hidden, 403."""
+        return True
+
+    def is_record_action_allowed(self, request: Request, name: str, obj: T) -> bool:
+        """Whether an allowed custom action may run on this specific record."""
         return True
 
     def permitted_actions(self, request: Request, *, bulk: bool) -> tuple[Action, ...]:

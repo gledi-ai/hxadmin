@@ -35,6 +35,10 @@ Choose a stable, unique match key, such as the primary key or a database-unique 
 
 The preview shows current and submitted values. A row must match exactly one record in `get_query(request)` that passes the [record edit permission](views.md#permissions-per-record), and each record may appear only once per upload. Confirmation checks permissions, row matches, and related values again. It applies the submitted columns to the records that match at that point, calls `on_save(..., created=False)`, and records any changes to configured audit fields. The update and audit entries commit in one transaction. If any row fails, the whole batch rolls back. The same 500-record and 1 MiB limits apply.
 
+## Validating proposed writes
+
+Both CSV modes run [`validate_write`](forms.md#validating-proposed-writes) during preview and again on confirmation. Preview shows a denial on the affected line and, when the field appears in the CSV, under that column. Confirmation uses the current row, scope, and relationship selections. A denial during confirmation rolls back the batch and its audit entries. Match columns only identify update targets and do not appear in `proposal.values`.
+
 ### Try it in the demo
 
 Run `make demo` and sign in as `ada@example.com` with password `demo`. Open **Tasks** and choose **Update from CSV**. Download the template, or save the following as `task-updates.csv` to try it with a freshly seeded demo:

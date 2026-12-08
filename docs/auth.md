@@ -203,6 +203,12 @@ Both demo apps (`make demo`, `make demo/tables`) sign in this way.
 
 Per view, `is_accessible(request)` and `is_visible(request)` narrow access further. Per action, `is_action_allowed(request, name)` does; see [Actions](actions.md#permissions).
 
+### Try delegated task access
+
+Run `make demo` and sign in as `grace@example.com` with password `demo`. The **Tasks** list shows tasks in projects Grace belongs to. **Raise priority** appears on her assigned tasks. Select one of her tasks and a task assigned to someone else, then try **Mark done**. The bulk action is denied for the whole selection.
+
+Open an edit form and try changing the assignee. The same rule blocks reassignment through **Update from CSV**. Sign in as `ada@example.com` with the same password to try those changes with full access. [Action target permissions](actions.md#permissions-per-action-target) · [Proposed writes](forms.md#validating-proposed-writes)
+
 ## Cross-site requests
 
 hxadmin refuses state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) that a browser sends from another origin, so another site cannot make a signed-in admin's browser create, edit, delete or run an action. This covers every admin route, custom pages included, whatever your `auth` uses (cookies included), and needs no tokens in your templates.

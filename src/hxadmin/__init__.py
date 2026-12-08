@@ -9,6 +9,7 @@ from hxadmin.forms import FormError
 from hxadmin.pages import Page
 from hxadmin.storage import FileStorage, LocalFileStorage
 from hxadmin.views import BadgeTone, ModelOperation, ModelView, RecordOperation
+from hxadmin.write_policy import WriteParent, WriteProposal
 
 __version__ = version("hxadmin")
 __all__ = [
@@ -33,6 +34,8 @@ __all__ = [
     "Page",
     "RecordOperation",
     "RelationField",
+    "WriteParent",
+    "WriteProposal",
     "__version__",
     "action",
     "define_audit_table",

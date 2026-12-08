@@ -3,7 +3,7 @@ import datetime
 import decimal
 import enum
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import (
@@ -357,6 +357,64 @@ async def resolve_relation(
     return await _relation_value(session, relation_scope(admin, request, field_), field_, value)
 
 
+async def _assignments(
+    admin: "HxAdmin",
+    request: Request,
+    session: AsyncSession,
+    view: "ModelView[Any]",
+    values: Mapping[str, Any],
+    fields: Sequence[FormControl],
+) -> AsyncIterator[tuple[Field | RelationField, Any]]:
+    columns = cast(Mapper[Any], inspect(view.model)).columns
+    for field in fields:
+        if field.name not in values:
+            continue
+        value = values[field.name]
+        if isinstance(field, RelationField):
+            yield field, await resolve_relation(admin, request, session, field, value)
+        elif isinstance(field, Field) and not field.readonly:
+            yield field, column_value(columns[field.name].type, value)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PreparedValues:
+    values: Mapping[str, object]
+    extra: Mapping[str, object]
+    _assignments: tuple[tuple[str, object], ...]
+
+    def apply(self, obj: Any) -> None:
+        for name, value in self._assignments:
+            setattr(obj, name, value)
+
+
+async def prepare_values(
+    admin: "HxAdmin",
+    request: Request,
+    session: AsyncSession,
+    view: "ModelView[Any]",
+    values: Mapping[str, Any],
+    fields: Sequence[FormControl],
+) -> PreparedValues:
+    """Resolve assignments without updating a record, and describe the proposal by field name."""
+    assignments: list[tuple[str, object]] = []
+    proposed: dict[str, object] = {}
+    with session.no_autoflush:
+        async for field, value in _assignments(admin, request, session, view, values, fields):
+            assignments.append((field.name, value))
+            if isinstance(field, RelationField) and value is not None:
+                if field.multiple:
+                    value = tuple(pk_string_for(field.target, obj) for obj in value)
+                else:
+                    value = pk_string_for(field.target, value)
+            proposed[field.name] = value
+    extra = {
+        field.name: values[field.name]
+        for field in fields
+        if isinstance(field, ExtraField) and field.name in values
+    }
+    return PreparedValues(proposed, extra, tuple(assignments))
+
+
 async def apply(
     admin: "HxAdmin",
     request: Request,
@@ -367,18 +425,9 @@ async def apply(
     fields: Sequence[FormControl],
 ) -> None:
     """Write validated values onto `obj`, resolving relation pk strings through the target view."""
-    columns = cast(Mapper[Any], inspect(view.model)).columns
     with session.no_autoflush:
-        for field_ in fields:
-            if field_.name not in values:
-                continue
-            value = values[field_.name]
-            if isinstance(field_, RelationField):
-                setattr(
-                    obj, field_.name, await resolve_relation(admin, request, session, field_, value)
-                )
-            elif isinstance(field_, Field) and not field_.readonly:
-                setattr(obj, field_.name, column_value(columns[field_.name].type, value))
+        async for field, value in _assignments(admin, request, session, view, values, fields):
+            setattr(obj, field.name, value)
 
 
 def _relation_initial(admin: "HxAdmin", field_: RelationField, obj: Any) -> list[tuple[str, str]]:
