@@ -43,7 +43,7 @@
     ]
   },
   "lucide-static": {
-    "version": "1.85.0",
+    "version": "1.89.0",
     "files": {
       "icons/*.svg": "lucide.json",
       "LICENSE": "lucide.LICENSE"
