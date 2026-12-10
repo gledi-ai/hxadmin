@@ -248,6 +248,8 @@ Date, datetime and time fields use a vendored [Air Datepicker](https://air-datep
 
 ## Validating proposed writes
 
+Use [change approvals](approvals.md) when a second person must review changes to particular fields before they are saved.
+
 Override `validate_write(request, obj, proposal)` to authorize a proposed change before it is applied. A create receives `obj=None`. An edit receives the existing record. For example, retain the current assignee unless the user can reassign tasks:
 
 ```python

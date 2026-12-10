@@ -1,6 +1,9 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% set inline_groups = inlines|default([]) %}
 {% if inline_related_url %}<h2 class="mb-4 text-xl font-semibold">New {{ view.name|lower }}</h2>{% endif %}
+{% if not created and view.allows_approval_requests(request) %}
+<p class="mb-4 text-sm text-fg-muted">{{ gettext('Some fields require approval.') }} <a class="text-accent hover:underline" href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_request-change') }}">{{ gettext('Request a change') }}</a></p>
+{% endif %}
 <form data-model-form method="post" action="{{ action_url }}" hx-post="{{ action_url }}" hx-target="closest {{ '.hx-list' if inline_related_url else '.hx-form' }}"{% if has_uploads %} enctype="multipart/form-data" hx-encoding="multipart/form-data"{% endif %}>
   <div class="max-w-[720px]">
     {% if errors.form %}{{ m.alert(errors.form, 'danger', class='mb-4') }}{% endif %}

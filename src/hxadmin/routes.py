@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
 from hxadmin.actions import Action, ActionResult
+from hxadmin.approval_routes import build_approval_router
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
 from hxadmin.fields import ExtraField, Field, FileField, FormControl, FormWidget, RelationField
@@ -177,6 +178,8 @@ def _list_return_url(request: Request, list_url: str) -> str:
 def build_router(admin: "HxAdmin") -> APIRouter:
     router = APIRouter(dependencies=[Depends(admin._localized_user)])
     audit = admin._audit
+    if admin._approvals is not None and audit is not None:
+        router.include_router(build_approval_router(admin, admin._approvals, audit))
 
     async def _display_matches(session: AsyncSession, stmt: Select[Any], q: str) -> list[Any]:
         """Up to `LOOKUP_LIMIT` rows whose display contains `q`, scanning `LOOKUP_SCAN_MAX` rows."""
@@ -963,14 +966,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     @router.get("/{identity}/_import/template", name="import_template")
     async def import_template(request: Request, identity: str, update: bool = False) -> Response:
         view = _import_view(request, identity, update=update)
-        columns = (
-            (*view.import_match_fields, *view.import_update_columns)
-            if update
-            else view.import_columns
+        fields = (
+            (*view.import_key_fields, *view.import_update_fields) if update else view.import_fields
         )
         filename = "update-template.csv" if update else "import-template.csv"
         return Response(
-            template_bytes(columns),
+            template_bytes(tuple(field.name for field in fields)),
             media_type=CSV_MEDIA_TYPE,
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )

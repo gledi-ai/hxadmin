@@ -1,0 +1,37 @@
+{% extends "hxadmin/layout.html" %}
+{% import "hxadmin/_macros.html" as m with context %}
+{% set heading = gettext('Change requests') %}
+{% set states = {'pending': gettext('Pending'), 'approved': gettext('Approved'), 'rejected': gettext('Rejected'), 'stale': gettext('Stale')} %}
+{% block title %}{{ heading }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/') }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
+{% block content %}
+<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <h1 class="text-xl font-semibold">{{ heading }}</h1>
+  {{ m.button(gettext('Pending requests') if all_requests else gettext('All requests'), 'secondary', href=queue_url if all_requests else queue_url ~ '?all_requests=1') }}
+</div>
+{% if entries %}
+<div class="overflow-x-auto rounded-lg border border-border bg-surface">
+  <table class="w-full text-left text-sm">
+    <thead>
+      <tr>
+        <th scope="col" class="px-3 py-2">{{ gettext('Record') }}</th>
+        <th scope="col" class="px-3 py-2">{{ gettext('Requested by') }}</th>
+        <th scope="col" class="px-3 py-2">{{ gettext('Status') }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry, label in entries %}
+      <tr class="border-t border-border">
+        <td class="px-3 py-2"><a href="{{ admin.url(request, '/' ~ view.identity ~ '/_approvals/requests/' ~ entry.id) }}" class="font-medium text-accent hover:underline">{{ label }}</a> <span class="text-fg-muted">#{{ entry.id }}</span></td>
+        <td class="px-3 py-2">{{ entry.requester_id }}</td>
+        <td class="px-3 py-2">{{ states[entry.state] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if next_url %}{{ m.button(gettext('Older requests'), 'secondary', href=next_url, class='mt-4') }}{% endif %}
+{% else %}
+{{ m.empty_state('clipboard-check', gettext('No change requests.') if all_requests else gettext('No pending requests.')) }}
+{% endif %}
+{% endblock %}

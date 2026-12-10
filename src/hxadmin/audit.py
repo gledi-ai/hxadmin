@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -52,9 +52,11 @@ def define_audit_table(
 
 def snapshot(obj: Any, names: Sequence[str]) -> Snapshot:
     # Encoding now makes a detached copy of mutable values and preserves decimal precision.
-    return jsonable_encoder(
-        {name: getattr(obj, name) for name in names}, custom_encoder={Decimal: str}
-    )
+    return encode_values({name: getattr(obj, name) for name in names})
+
+
+def encode_values(values: Mapping[str, Any]) -> Snapshot:
+    return jsonable_encoder(dict(values), custom_encoder={Decimal: str})
 
 
 @contextmanager
@@ -79,6 +81,11 @@ class AuditLog:
         if not isinstance(actor_id, str) or not actor_id.strip():
             raise ValueError("audit_actor must return a non-empty string")
         return actor_id
+
+    async def revision(self, session: AsyncSession, identity: str, key: str) -> int:
+        c = self.table.c
+        statement = select(func.max(c.id)).where(c.view_identity == identity, c.record_key == key)
+        return (await session.scalar(statement)) or 0
 
     async def record(
         self,

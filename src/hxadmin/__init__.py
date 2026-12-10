@@ -2,6 +2,7 @@ from importlib.metadata import version
 
 from hxadmin.actions import ActionResult, action
 from hxadmin.admin import HxAdmin
+from hxadmin.approvals import define_approval_table
 from hxadmin.audit import define_audit_table
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
@@ -38,5 +39,6 @@ __all__ = [
     "WriteProposal",
     "__version__",
     "action",
+    "define_approval_table",
     "define_audit_table",
 ]

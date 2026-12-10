@@ -17,6 +17,7 @@ from hxadmin.fields import (
     Field,
     FileField,
     FormControl,
+    FormWidget,
     ImageField,
     RelationField,
     derive_fields,
@@ -56,6 +57,7 @@ class ModelView[T]:
     detail_columns: ClassVar[tuple[str, ...]] = ()
     related_create: ClassVar[tuple[str, ...]] = ()
     audit_fields: ClassVar[tuple[str, ...]] = ()
+    approval_fields: ClassVar[tuple[str, ...]] = ()
     searchable: ClassVar[tuple[str, ...]] = ()
     sortable: ClassVar[tuple[str, ...]] = ()
     default_sort: ClassVar[tuple[str, SortDir] | None] = None
@@ -200,8 +202,27 @@ class ModelView[T]:
         )
         self.import_fields = self._resolve_import_fields(mapped_fields)
         self.import_key_fields, self.import_update_fields = self._resolve_import_update_fields()
-        self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
         self.list_edit_fields = self._resolve_list_edit_fields()
+        self.approval_form_fields = self._resolve_approval_fields()
+        self.approval_schema = (
+            build_schema(self.model, self.approval_form_fields)
+            if self.approval_form_fields
+            else None
+        )
+        if self.approval_fields:
+            protected = set(self.approval_fields)
+            self.edit_fields = tuple(
+                replace(field, readonly=True, required=False)
+                if isinstance(field, Field) and field.name in protected
+                else field
+                for field in self.edit_fields
+            )
+            self.import_update_fields = tuple(
+                field for field in self.import_update_fields if field.name not in protected
+            )
+            for name in protected:
+                self.list_edit_fields.pop(name, None)
+        self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
         self.actions, self._action_attrs = self._collect_actions()
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
         self.bulk_actions = tuple(a for a in self.actions.values() if a.bulk)
@@ -228,6 +249,40 @@ class ModelView[T]:
             return tuple(self.fields[name] for name in names)
         except KeyError as exc:
             raise ValueError(f"{type(self).__name__}: unknown field {exc.args[0]!r}") from None
+
+    def _resolve_approval_fields(self) -> tuple[Field, ...]:
+        if not self.approval_fields:
+            return ()
+        owner = type(self).__name__
+        if len(set(self.approval_fields)) != len(self.approval_fields):
+            raise ValueError(f"{owner}: approval_fields contains duplicate fields")
+        mapper = inspect(self.model, raiseerr=True)
+        edit_fields = {field.name: field for field in self.edit_fields}
+        fields: list[Field] = []
+        for name in self.approval_fields:
+            field = edit_fields.get(name)
+            column = mapper.columns.get(name)
+            if (
+                not isinstance(field, Field)
+                or field.readonly
+                or not isinstance(column, Column)
+                or column.computed is not None
+                or column is mapper.version_id_col
+                or column.foreign_keys
+                or any(
+                    isinstance(relation, RelationField) and name in relation.fk_columns
+                    for relation in self.fields.values()
+                )
+                or field.kind in {"json", "other"}
+                or (field.kind == "bool" and field.nullable)
+                or isinstance(field.widget, FormWidget)
+                or field.widget in {"password", "json"}
+            ):
+                raise ValueError(f"{owner}: {name!r} must be a writable scalar approval field")
+            if name not in self.audit_fields:
+                raise ValueError(f"{owner}: approval field {name!r} must be in audit_fields")
+            fields.append(field)
+        return tuple(fields)
 
     def _resolve_list_edit_fields(self) -> dict[str, tuple[Field, type[BaseModel]]]:
         if not self.list_editable:
@@ -529,6 +584,17 @@ class ModelView[T]:
         return self.allows_operation(request, operation) and self.is_record_operation_allowed(
             request, operation, obj
         )
+
+    def allows_approval_requests(self, request: Request) -> bool:
+        return bool(
+            self.approval_fields
+            and self.allows_operation(request, "view")
+            and self.allows_operation(request, "edit")
+        )
+
+    def is_approval_allowed(self, request: Request, obj: T) -> bool:
+        """Whether the current user may review another actor's change request for this record."""
+        return False
 
     def permitted_export_formats(self, request: Request) -> tuple[ExportFormat, ...]:
         return self.export_formats if self.allows_operation(request, "export") else ()

@@ -70,8 +70,12 @@
     <div class="combobox-options absolute z-10 mt-1 w-full" x-show="open" x-cloak></div>
   </div>
   {% elif widget in ('date', 'datetime-local', 'time') %}
+  {% if field.readonly and field.name in view.approval_fields %}
+  <input id="{{ control_id }}" name="{{ control_name }}" type="text" value="{{ value|hx_display_value if value is not none else '' }}" class="{{ control }}" readonly>
+  {% else %}
   {% if widget == 'datetime-local' and value is not none and value is not string %}{% set value = value.isoformat(timespec='minutes') %}{% elif widget in ('date', 'time') and value is not none and value is not string %}{% set value = value.isoformat() %}{% endif %}
   {{ m.date_input(control_name, value, kind='datetime' if widget == 'datetime-local' else widget, id=control_id, required=field.required, error=error, readonly=field.readonly, class=control) }}
+  {% endif %}
   {% else %}
   <input id="{{ control_id }}" type="{{ widget }}" name="{{ control_name }}" value="{{ value if value is not none else '' }}" {% if error %}aria-invalid="true"{% endif %} {{ 'readonly' if field.readonly }} {% if field.kind in ('float', 'decimal') %}step="any"{% endif %} class="{{ control }}">
   {% endif %}

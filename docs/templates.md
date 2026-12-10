@@ -17,6 +17,7 @@ The built-in templates live under `hxadmin/`. A file at the same path in your di
 | `hxadmin/list.html`, `hxadmin/list/_toolbar.html`, `hxadmin/list/_table.html`, `hxadmin/list/_pagination.html` | List page, search and filters, table, footer |
 | `hxadmin/detail.html`, `hxadmin/detail/_panel.html`, `hxadmin/detail/_related_plain.html` | Detail page; a to-many tab whose model has no view |
 | `hxadmin/form.html`, `hxadmin/form/_fields.html`, `hxadmin/form/_field.html`, `hxadmin/form/_options.html` | Create and edit forms; relation picker search results |
+| `hxadmin/approvals/form.html`, `hxadmin/approvals/queue.html`, `hxadmin/approvals/review.html` | [Change request submission, queue, and review](approvals.md) |
 | `hxadmin/page.html` | Base for custom pages (`{% block body %}`) |
 | `hxadmin/error.html` | Error pages |
 | `hxadmin/login.html` | Sign-in page rendered by `admin.render_login()`; see [Auth](auth.md#the-sign-in-page) |

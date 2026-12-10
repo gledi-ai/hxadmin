@@ -30,10 +30,12 @@ from hxadmin import (
     Page,
     WriteProposal,
     action,
+    define_approval_table,
     define_audit_table,
 )
 
 audit_table = define_audit_table(Base.metadata)
+approval_table = define_approval_table(Base.metadata)
 
 
 @asynccontextmanager
@@ -66,6 +68,7 @@ admin = HxAdmin(
     templates_dir=Path(__file__).parent / "templates",
     audit_table=audit_table,
     audit_actor=lambda user: str(user.id),
+    approval_table=approval_table,
 )
 LOGIN_NOTE = (
     f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access in French. "
@@ -163,6 +166,7 @@ class TaskView(DemoPermissions, ModelView[Task]):
         FormSection("Schedule", ("due_date",), collapsed=True),
     )
     audit_fields = ("title", "status", "priority", "due_date", "assignee_id")
+    approval_fields = ("due_date",)
     category = "Work"
     icon = "list-checks"
     list_columns = ("title", "status", "priority", "due_date", "project", "assignee")
@@ -196,6 +200,9 @@ class TaskView(DemoPermissions, ModelView[Task]):
     def is_record_action_allowed(self, request: Request, name: str, obj: Task) -> bool:
         user = request.state.hxadmin_user
         return user.email != TASK_OPERATOR_EMAIL or obj.assignee_id == user.id
+
+    def is_approval_allowed(self, request: Request, obj: Task) -> bool:
+        return request.state.hxadmin_user.email not in {STAFF_EMAIL, TASK_OPERATOR_EMAIL}
 
     def validate_write(self, request: Request, obj: Task | None, proposal: WriteProposal) -> None:
         user = request.state.hxadmin_user

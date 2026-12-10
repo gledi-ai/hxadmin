@@ -24,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute
 
+from hxadmin.approvals import ChangeRequests
 from hxadmin.audit import AuditLog
 from hxadmin.components import date_format, date_picker_locales, display_value, html_attrs, pick
 from hxadmin.deps import AuthDependency, SessionDependency
@@ -96,6 +97,7 @@ class HxAdmin:
         trusted_origins: Sequence[str] = (),
         audit_table: Table | None = None,
         audit_actor: Callable[[Any], str] | None = None,
+        approval_table: Table | None = None,
         default_locale: str = "en",
         locale_resolver: Callable[[Request], str | None] | None = None,
     ) -> None:
@@ -110,6 +112,13 @@ class HxAdmin:
         self._audit = (
             AuditLog(audit_table, audit_actor)
             if audit_table is not None and audit_actor is not None
+            else None
+        )
+        if approval_table is not None and self._audit is None:
+            raise ValueError("approval_table requires an audit table and actor")
+        self._approvals = (
+            ChangeRequests(approval_table, audit_table)
+            if approval_table is not None and audit_table is not None
             else None
         )
         self.app = app
@@ -297,6 +306,15 @@ class HxAdmin:
         view = view_cls()
         if view.audit_fields and self._audit is None:
             raise ValueError(f"{view_cls.__name__}: audit_fields requires an audit table and actor")
+        if view.approval_fields and self._approvals is None:
+            raise ValueError(f"{view_cls.__name__}: approval_fields requires an approval table")
+        if any(
+            other.model is view.model and (other.approval_fields or view.approval_fields)
+            for other in self.views.values()
+        ):
+            raise ValueError(
+                f"{view_cls.__name__}: a model with approval fields needs a single view"
+            )
         if view.identity in self.views:
             raise ValueError(f"A view with identity {view.identity!r} is already registered")
         if any(_first_segment(page.path) == view.identity for page in self.pages):

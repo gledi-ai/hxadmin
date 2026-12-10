@@ -49,6 +49,18 @@ msgstr "Ajouter : %(model)s"
 msgid "Add at least one record below the header."
 msgstr "Ajoutez au moins un enregistrement sous l’en-tête."
 
+msgid "All requests"
+msgstr "Toutes les demandes"
+
+msgid "Another write is in progress. Refresh the page and try again."
+msgstr "Une autre modification est en cours. Actualisez la page et réessayez."
+
+msgid "Approve and apply"
+msgstr "Approuver et appliquer"
+
+msgid "Approved"
+msgstr "Approuvée"
+
 #, python-format
 msgid "Back to %(models)s"
 msgstr "Retour à la liste : %(models)s"
@@ -58,6 +70,9 @@ msgstr "Retour au tableau de bord"
 
 msgid "Bad Request"
 msgstr "Requête incorrecte"
+
+msgid "Before"
+msgstr "Avant"
 
 msgid "CSV file"
 msgstr "Fichier CSV"
@@ -70,6 +85,25 @@ msgstr "Annuler"
 
 msgid "Cancel edit"
 msgstr "Annuler la modification"
+
+msgid "Change approved."
+msgstr "Modification approuvée."
+
+msgid "Change at least one value before submitting."
+msgstr "Modifiez au moins une valeur avant l’envoi."
+
+msgid "Change rejected."
+msgstr "Modification refusée."
+
+#, python-format
+msgid "Change request #%(id)s"
+msgstr "Demande de modification n° %(id)s"
+
+msgid "Change request submitted."
+msgstr "Demande de modification envoyée."
+
+msgid "Change requests"
+msgstr "Demandes de modification"
 
 msgid "Choose a CSV file that is 1 MiB or smaller."
 msgstr "Choisissez un fichier CSV de 1 Mio maximum."
@@ -199,6 +233,9 @@ msgstr "Modifier : %(record)s"
 msgid "Empty"
 msgstr "Vide"
 
+msgid "Enter a reason of up to 1,000 characters."
+msgstr "Saisissez un motif de 1 000 caractères maximum."
+
 msgid "Enter a valid UUID."
 msgstr "Saisissez un UUID valide."
 
@@ -253,6 +290,9 @@ msgstr ""
 
 msgid "Export selected"
 msgstr "Exporter la sélection"
+
+msgid "Field"
+msgstr "Champ"
 
 msgid "First page"
 msgstr "Première page"
@@ -355,6 +395,9 @@ msgstr "Aucun élément dans la liste : %(models)s"
 msgid "No accessible record matches this row."
 msgstr "Aucun enregistrement accessible ne correspond à cette ligne."
 
+msgid "No change requests."
+msgstr "Aucune demande de modification."
+
 msgid "No changes recorded yet."
 msgstr "Aucune modification enregistrée."
 
@@ -367,6 +410,9 @@ msgstr "Aucun résultat."
 
 msgid "No models registered."
 msgstr "Aucun modèle enregistré."
+
+msgid "No pending requests."
+msgstr "Aucune demande en attente."
 
 msgid "No records were imported."
 msgstr "Aucun enregistrement n’a été importé."
@@ -386,11 +432,20 @@ msgstr "Introuvable"
 msgid "Nothing here."
 msgstr "Aucun élément."
 
+msgid "Older requests"
+msgstr "Demandes plus anciennes"
+
 msgid "Page"
 msgstr "Page"
 
 msgid "Password"
 msgstr "Mot de passe"
+
+msgid "Pending"
+msgstr "En attente"
+
+msgid "Pending requests"
+msgstr "Demandes en attente"
 
 msgid "Preview import"
 msgstr "Prévisualiser l’import"
@@ -408,11 +463,32 @@ msgstr[2] "Aperçu · %(num)s enregistrements"
 msgid "Previous page"
 msgstr "Page précédente"
 
+msgid "Proposed"
+msgstr "Proposé"
+
+msgid "Reason"
+msgstr "Motif"
+
+msgid "Record"
+msgstr "Enregistrement"
+
+msgid "Reject"
+msgstr "Refuser"
+
+msgid "Rejected"
+msgstr "Refusée"
+
 msgid "Remove"
 msgstr "Retirer"
 
 msgid "Remove existing file"
 msgstr "Supprimer le fichier existant"
+
+msgid "Request a change"
+msgstr "Demander une modification"
+
+msgid "Requested by"
+msgstr "Demandée par"
 
 msgid "Reset"
 msgstr "Réinitialiser"
@@ -422,6 +498,9 @@ msgstr "Réinitialiser les filtres"
 
 msgid "Results"
 msgstr "Résultats"
+
+msgid "Reviewed by"
+msgstr "Examinée par"
 
 msgid "Row actions"
 msgstr "Actions sur la ligne"
@@ -445,6 +524,11 @@ msgstr "Enregistrer et ajouter un autre élément : %(model)s"
 
 msgid "Save the CSV file as UTF-8 and upload it again."
 msgstr "Enregistrez le fichier CSV en UTF-8 et envoyez-le à nouveau."
+
+msgid "Saving would change the reviewed values. Submit a new request."
+msgstr ""
+"L’enregistrement modifierait les valeurs examinées. Soumettez une "
+"nouvelle demande."
 
 #, python-format
 msgid "Search %(field)s options"
@@ -481,17 +565,29 @@ msgstr "Résultats %(start)s à %(end)s sur %(total)s"
 msgid "Sign in"
 msgstr "Se connecter"
 
+msgid "Some fields require approval."
+msgstr "Certains champs nécessitent une approbation."
+
 msgid "Something went wrong while loading this page."
 msgstr "Une erreur est survenue lors du chargement de cette page."
 
 msgid "Something went wrong."
 msgstr "Une erreur est survenue."
 
+msgid "Stale"
+msgstr "Obsolète"
+
+msgid "Status"
+msgstr "Statut"
+
 msgid "Submit each related record only once."
 msgstr "Soumettez chaque enregistrement lié une seule fois."
 
 msgid "Submit each related row only once."
 msgstr "Soumettez chaque ligne liée une seule fois."
+
+msgid "Submit for review"
+msgstr "Soumettre pour examen"
 
 #, python-format
 msgid "Submitted: %(value)s"
@@ -506,6 +602,9 @@ msgstr "Impossible de lire le fichier CSV vers la ligne %(line)s."
 
 msgid "The CSV file needs a header row."
 msgstr "Le fichier CSV doit comporter une ligne d’en-tête."
+
+msgid "The change could not be saved."
+msgstr "Impossible d’enregistrer la modification."
 
 msgid "The file could not be stored."
 msgstr "Impossible d’enregistrer le fichier."
@@ -527,8 +626,28 @@ msgstr "Le nouvel enregistrement doit appartenir à cette collection liée."
 msgid "The page you're looking for doesn't exist or has been moved."
 msgstr "La page recherchée n’existe pas ou a été déplacée."
 
+msgid "The proposed values are no longer valid. Submit a new request."
+msgstr ""
+"Les valeurs proposées ne sont plus valides. Soumettez une nouvelle "
+"demande."
+
+msgid "The record changed. Reopen the form to see its current values."
+msgstr ""
+"L’enregistrement a changé. Rouvrez le formulaire pour voir ses valeurs "
+"actuelles."
+
+msgid "The record changed. Submit a new request for review."
+msgstr "L’enregistrement a changé. Soumettez une nouvelle demande."
+
 msgid "The record must belong to this related collection."
 msgstr "L’enregistrement doit appartenir à cette collection liée."
+
+msgid ""
+"The record will be updated after another authorized user approves the "
+"request."
+msgstr ""
+"L’enregistrement sera mis à jour après l’approbation de la demande par "
+"une autre personne autorisée."
 
 msgid "The storage key exceeds the column length."
 msgstr "La clé de stockage dépasse la longueur de la colonne."
@@ -555,6 +674,9 @@ msgstr "Ce fichier a changé. Rechargez le formulaire et réessayez."
 
 msgid "This record is already listed in the CSV."
 msgstr "Cet enregistrement figure déjà dans le fichier CSV."
+
+msgid "This request has already been reviewed."
+msgstr "Cette demande a déjà été examinée."
 
 msgid "To"
 msgstr "À"
@@ -627,6 +749,9 @@ msgstr "Afficher"
 
 msgid "Yes"
 msgstr "Oui"
+
+msgid "You cannot review your own request."
+msgstr "Vous ne pouvez pas examiner votre propre demande."
 
 msgid "You don't have permission to edit this record."
 msgstr "Vous n’avez pas l’autorisation de modifier cet enregistrement."

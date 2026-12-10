@@ -6,6 +6,7 @@
 <div class="mb-4 flex items-center justify-between gap-4">
   <h1 class="text-xl font-semibold">{{ view.name_plural }} <span class="font-normal text-fg-subtle">·</span> {{ m.list_count(result.total) }}</h1>
   <div class="flex flex-wrap items-center justify-end gap-2">
+    {% if view.allows_approval_requests(request) %}{{ m.button(gettext('Change requests'), 'secondary', href=admin.url(request, '/' ~ view.identity ~ '/_approvals/queue')) }}{% endif %}
     {% if view.allows_import(request) %}{{ m.button(gettext('Import CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload')) }}{% endif %}
     {% if view.allows_import_update(request) %}{{ m.button(gettext('Update from CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload') ~ '?update=true') }}{% endif %}
     {% if view.allows_operation(request, 'create') %}{{ m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) }}{% endif %}

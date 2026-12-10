@@ -15,10 +15,11 @@
       <h1 class="truncate text-xl font-semibold">{{ view.display(obj) }}</h1>
       {% for field in badge_fields %}{% set _value = view.cell(obj, field.name) %}{% if _value is not none %}{{ m.cell(view, field, _value) }}{% endif %}{% endfor %}
     </div>
-    <div class="flex shrink-0 items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-2">
       {% if inline_actions %}
       {% for action in row_actions %}{{ m.action_button(view, action, obj, 'detail', m.button_classes('secondary')) }}{% endfor %}
       {% endif %}
+      {% if view.allows_approval_requests(request) and view.is_record_operation_allowed(request, 'edit', obj) %}{{ m.button(gettext('Request a change'), 'secondary', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/_request-change')) }}{% endif %}
       {% if view.allows_record_operation(request, 'edit', obj) %}{{ m.button(gettext('Edit'), 'primary', icon='pencil', href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit')) }}{% endif %}
       {% if show_menu %}
       {% set _menu_trigger %}{{ m.icon('ellipsis', 'size-4') }}{% endset %}

@@ -1,0 +1,50 @@
+{% extends "hxadmin/layout.html" %}
+{% import "hxadmin/_macros.html" as m with context %}
+{% set heading = gettext('Change request #%(id)s', id=entry.id) %}
+{% set states = {'pending': gettext('Pending'), 'approved': gettext('Approved'), 'rejected': gettext('Rejected'), 'stale': gettext('Stale')} %}
+{% block title %}{{ heading }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ queue_url }}" class="hover:underline">{{ gettext('Change requests') }}</a>{% endblock %}
+{% block content %}
+<div class="mb-4 max-w-[720px]">
+  <h1 class="text-xl font-semibold">{{ heading }}</h1>
+  <a href="{{ record_url }}" class="text-sm text-accent hover:underline">{{ view.display(obj) }}</a>
+</div>
+<div class="max-w-[720px] space-y-4">
+  {% call m.card() %}
+  <dl class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+    <div><dt class="font-medium text-fg-muted">{{ gettext('Status') }}</dt><dd>{{ states[entry.state] }}</dd></div>
+    <div><dt class="font-medium text-fg-muted">{{ gettext('Requested by') }}</dt><dd class="break-words">{{ entry.requester_id }} · {{ entry.requested_at.strftime('%Y-%m-%d %H:%M UTC') }}</dd></div>
+    {% if entry.reviewer_id %}<div class="sm:col-span-2"><dt class="font-medium text-fg-muted">{{ gettext('Reviewed by') }}</dt><dd class="break-words">{{ entry.reviewer_id }} · {{ entry.reviewed_at.strftime('%Y-%m-%d %H:%M UTC') }}</dd></div>{% endif %}
+    <div class="sm:col-span-2"><dt class="font-medium text-fg-muted">{{ gettext('Reason') }}</dt><dd class="whitespace-pre-wrap break-words">{{ entry.reason }}</dd></div>
+  </dl>
+  {% endcall %}
+  <div class="overflow-x-auto rounded-lg border border-border bg-surface">
+    <table class="w-full text-left text-sm">
+      <thead>
+        <tr>
+          <th scope="col" class="px-3 py-2">{{ gettext('Field') }}</th>
+          <th scope="col" class="px-3 py-2">{{ gettext('Before') }}</th>
+          <th scope="col" class="px-3 py-2">{{ gettext('Proposed') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for name, proposed in entry['values'].items() if name in view.approval_fields %}
+        <tr class="border-t border-border align-top">
+          <th scope="row" class="px-3 py-2">{{ view.fields[name].label }}</th>
+          {% for value in [entry.baseline[name], proposed] %}
+          <td class="whitespace-pre-wrap break-words px-3 py-2">{% if value is none %}{{ gettext('Empty') }}{% elif value is boolean %}{{ gettext('Yes') if value else gettext('No') }}{% elif value is string and (not value or value != value|trim) %}{{ value|tojson }}{% else %}{{ value }}{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if entry.state == 'stale' %}{{ m.alert(gettext('The record changed. Submit a new request for review.'), 'warning') }}{% endif %}
+  {% if can_review %}
+  <form method="post" class="flex flex-wrap items-center gap-2">
+    {{ m.button(gettext('Approve and apply'), 'primary', type='submit', formaction=review_url ~ '/approved') }}
+    {{ m.button(gettext('Reject'), 'secondary', type='submit', formaction=review_url ~ '/rejected') }}
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

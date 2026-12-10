@@ -1,0 +1,29 @@
+{% extends "hxadmin/layout.html" %}
+{% import "hxadmin/_macros.html" as m with context %}
+{% set heading = gettext('Request a change') %}
+{% block title %}{{ heading }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ record_url }}" class="hover:underline">{{ view.display(obj) }}</a>{% endblock %}
+{% block content %}
+<div class="mb-4 max-w-[720px]">
+  <h1 class="text-xl font-semibold">{{ heading }}</h1>
+  <p class="text-sm text-fg-muted">{{ gettext('The record will be updated after another authorized user approves the request.') }}</p>
+</div>
+<form method="post" class="max-w-[720px] space-y-4">
+  <input type="hidden" name="_baseline" value="{{ baseline }}">
+  {% if errors.form %}{{ m.alert(errors.form, 'danger') }}{% endif %}
+  <div class="grid grid-cols-1 gap-4 rounded-lg border border-border bg-surface p-4 sm:grid-cols-2">
+    {% for field in fields %}
+    <div class="min-w-0{{ ' sm:col-span-2' if field_width(field) == 'full' }}">{% include 'hxadmin/form/_field.html' %}</div>
+    {% endfor %}
+    <div class="sm:col-span-2">
+      <label for="approval-reason" class="block text-sm font-medium">{{ gettext('Reason') }}</label>
+      <textarea id="approval-reason" name="_reason" rows="3" required maxlength="1000" class="mt-1 w-full rounded-md border border-input bg-surface px-3 py-2 text-sm"{% if errors.fields.get('_reason') %} aria-invalid="true" aria-describedby="approval-reason-error"{% endif %}>{{ reason }}</textarea>
+      {% if errors.fields.get('_reason') %}<p id="approval-reason-error" class="mt-1 text-xs text-danger">{{ errors.fields['_reason'] }}</p>{% endif %}
+    </div>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    {{ m.button(gettext('Submit for review'), 'primary', type='submit') }}
+    {{ m.button(gettext('Cancel'), 'ghost', href=record_url) }}
+  </div>
+</form>
+{% endblock %}
