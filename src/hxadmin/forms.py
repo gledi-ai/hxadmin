@@ -18,7 +18,7 @@ from pydantic import (
     create_model,
 )
 from pydantic import Field as PydField
-from sqlalchemy import BigInteger, Enum, Integer, Select, SmallInteger, String, inspect
+from sqlalchemy import BigInteger, Enum, Integer, Select, SmallInteger, String, Table, inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapper
 from sqlalchemy.types import TypeEngine
@@ -150,14 +150,14 @@ def _extra_definition(field: ExtraField) -> tuple[Any, Any]:
 
 
 def build_schema(
-    model: type[Any],
+    model: type[Any] | Table,
     fields: Sequence[FormControl],
     *,
     nullable_booleans: bool = False,
     custom_widgets: bool = True,
 ) -> type[BaseModel]:
     """Build a pydantic model validating raw form values for the given fields."""
-    columns = cast(Mapper[Any], inspect(model)).columns
+    columns = model.c if isinstance(model, Table) else cast(Mapper[Any], inspect(model)).columns
     definitions: dict[str, Any] = {}
     for field in fields:
         if isinstance(field, RelationField):
@@ -173,7 +173,7 @@ def build_schema(
                 custom_widgets=custom_widgets,
             )
     return create_model(
-        f"{model.__name__}Form",
+        f"{model.name if isinstance(model, Table) else model.__name__}Form",
         __config__=ConfigDict(extra="ignore", str_strip_whitespace=True),
         **definitions,
     )
@@ -436,12 +436,12 @@ def _relation_initial(admin: "HxAdmin", field_: RelationField, obj: Any) -> list
     return [(pk_string_for(field_.target, item), admin.display(item)) for item in items]
 
 
-def _column_initial(field_: Field, obj: Any | None) -> Any:
+def _column_initial(view: "ModelView[Any]", field_: Field, obj: Any | None) -> Any:
     if obj is None:
         if field_.kind == "bool" and field_.default is None:
             return False
         return field_.default
-    value = getattr(obj, field_.name)
+    value = view._record_value(obj, field_.name)
     return str(value.value) if isinstance(value, enum.Enum) else value
 
 
@@ -457,9 +457,9 @@ def initial_values(
         if isinstance(field_, RelationField):
             values[field_.name] = [] if obj is None else _relation_initial(admin, field_, obj)
         elif isinstance(field_, Field):
-            values[field_.name] = _column_initial(field_, obj)
+            values[field_.name] = _column_initial(view, field_, obj)
         elif isinstance(field_, FileField) and obj is not None:
-            values[field_.name] = getattr(obj, field_.name)
+            values[field_.name] = view._record_value(obj, field_.name)
     return values
 
 

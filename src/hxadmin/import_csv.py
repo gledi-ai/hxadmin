@@ -10,11 +10,13 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from sqlalchemy import inspect
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
+from hxadmin.concurrency import lock_edit_query
+from hxadmin.deps import Database
 from hxadmin.fields import Field, RelationField
 from hxadmin.forms import (
     FormError,
@@ -26,7 +28,7 @@ from hxadmin.forms import (
 )
 from hxadmin.i18n import gettext as _
 from hxadmin.pk import pk_string_for
-from hxadmin.query import with_relations
+from hxadmin.query import view_rows, with_relations
 
 if TYPE_CHECKING:
     from hxadmin.views import ModelView
@@ -153,7 +155,7 @@ def parse_import(
             if not required and set(columns) == set(view.import_match_fields):
                 raise CsvImportError(_("Include at least one column to update."))
             schema = build_schema(
-                view.model, [f for f in fields if f.name in columns], custom_widgets=False
+                view._source, [f for f in fields if f.name in columns], custom_widgets=False
             )
         else:
             schema = view.import_schema
@@ -189,32 +191,46 @@ def parse_import(
 
 async def update_target(
     request: Request,
-    session: AsyncSession,
+    session: Database,
     view: "ModelView[Any]",
     row: CsvRow,
     seen: set[str],
     *,
     confirm: bool,
 ) -> Any:
-    columns = inspect(view.model, raiseerr=True).columns
-    stmt = view.get_query(request).where(
-        *(
-            getattr(view.model, name) == column_value(columns[name].type, row.values[name])
-            for name in view.import_match_fields
+    stmt = view.get_query(request)
+    if isinstance(session, AsyncConnection):
+        table = view._source
+        columns = table.c
+        stmt = stmt.where(
+            *(
+                columns[name] == column_value(columns[name].type, row.values[name])
+                for name in view.import_match_fields
+            )
         )
-    )
-    if confirm:
-        stmt = stmt.with_for_update(of=view.model)
+        if confirm and view.prevent_stale_writes:
+            stmt = await lock_edit_query(session, table, stmt)
+        matches = await view_rows(session, view, stmt.limit(2))
     else:
-        fields = [f for f in view.import_update_fields if f.name in row.values]
-        stmt = with_relations(stmt, view.model, fields)
-    matches = (await session.scalars(stmt)).unique().fetchmany(2)
+        columns = inspect(view.model, raiseerr=True).columns
+        stmt = stmt.where(
+            *(
+                getattr(view.model, name) == column_value(columns[name].type, row.values[name])
+                for name in view.import_match_fields
+            )
+        )
+        if confirm:
+            stmt = stmt.with_for_update(of=view.model)
+        else:
+            fields = [f for f in view.import_update_fields if f.name in row.values]
+            stmt = with_relations(stmt, view.model, fields)
+        matches = (await session.scalars(stmt)).unique().fetchmany(2)
     if not matches:
         raise FormError(_("No accessible record matches this row."))
     if len(matches) > 1:
         raise FormError(_("More than one record matches this row."))
     obj = matches[0]
-    if not view.is_record_operation_allowed(request, "edit", obj):
+    if not view._record_operation_allowed(request, "edit", obj):
         raise FormError(_("You don't have permission to edit this record."))
     pk = view.pk_of(obj)
     if pk in seen:
@@ -228,7 +244,7 @@ def current_update_values(view: "ModelView[Any]", row: CsvRow, obj: Any) -> dict
     for field in view.import_update_fields:
         if field.name not in row.values:
             continue
-        value = getattr(obj, field.name)
+        value = view._record_value(obj, field.name)
         if value is not None:
             if isinstance(field, RelationField):
                 value = pk_string_for(field.target, value)

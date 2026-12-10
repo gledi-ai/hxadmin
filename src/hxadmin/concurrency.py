@@ -2,15 +2,15 @@ import json
 from collections.abc import Sequence
 from hashlib import sha256
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import Select, inspect
+from sqlalchemy import Select, Table, inspect
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm.exc import StaleDataError
 from starlette.datastructures import FormData
 
-from hxadmin.audit import snapshot
+from hxadmin.deps import Database
 from hxadmin.fields import Field, FileField, FormControl, RelationField
 
 if TYPE_CHECKING:
@@ -29,10 +29,11 @@ def edit_baseline(view: "ModelView[Any]", obj: Any, fields: Sequence[FormControl
             names.extend(field.fk_columns)
         elif isinstance(field, FileField):
             names.append(field.name)
-    mapper = inspect(view.model)
-    if mapper.version_id_col is not None:
-        names.append(mapper.get_property_by_column(mapper.version_id_col).key)
-    values = snapshot(obj, tuple(dict.fromkeys(names)))
+    if not isinstance(view._source, Table):
+        mapper = inspect(view.model)
+        if mapper.version_id_col is not None:
+            names.append(mapper.get_property_by_column(mapper.version_id_col).key)
+    values = view._record_snapshot(obj, tuple(dict.fromkeys(names)))
     payload = json.dumps([view.identity, view.pk_of(obj), values], sort_keys=True)
     return sha256(payload.encode()).hexdigest()
 
@@ -42,11 +43,19 @@ def baseline_matches(form: FormData, baseline: str) -> bool:
 
 
 async def lock_edit_query(
-    session: AsyncSession, model: type[Any], stmt: Select[Any]
+    session: Database, model: type[Any] | Table, stmt: Select[Any]
 ) -> Select[Any]:
-    bind = session.get_bind(mapper=model)
-    if bind.dialect.name == "sqlite" and bind.dialect.driver == "aiosqlite":
-        connection = await session.connection(bind_arguments={"mapper": model})
+    dialect = (
+        session.dialect
+        if isinstance(session, AsyncConnection)
+        else session.get_bind(mapper=cast(type[Any], model)).dialect
+    )
+    if dialect.name == "sqlite" and dialect.driver == "aiosqlite":
+        connection = (
+            session
+            if isinstance(session, AsyncConnection)
+            else await session.connection(bind_arguments={"mapper": model})
+        )
         raw = await connection.get_raw_connection()
         driver = raw.driver_connection
         if driver is None:
@@ -54,7 +63,7 @@ async def lock_edit_query(
         if not driver.in_transaction:
             # In legacy mode SQLite has no database transaction after a SELECT.
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
-    elif bind.dialect.name == "postgresql":
+    elif dialect.name == "postgresql":
         stmt = stmt.with_for_update(of=model)
     else:
         raise RuntimeError("Stale edit protection requires PostgreSQL or SQLite with aiosqlite.")

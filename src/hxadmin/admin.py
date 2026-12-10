@@ -18,7 +18,7 @@ from jinja2 import (
     select_autoescape,
 )
 from sqlalchemy import Select, Table, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -27,7 +27,7 @@ from starlette.routing import BaseRoute
 from hxadmin.approvals import ChangeRequests
 from hxadmin.audit import AuditLog
 from hxadmin.components import date_format, date_picker_locales, display_value, html_attrs, pick
-from hxadmin.deps import AuthDependency, SessionDependency
+from hxadmin.deps import AuthDependency, ConnectionDependency, Database, SessionDependency
 from hxadmin.fields import default_widget, field_widget, field_width
 from hxadmin.i18n import (
     SUPPORTED_LOCALES,
@@ -43,6 +43,7 @@ from hxadmin.icons import check_icon, icon
 from hxadmin.nav import build_nav
 from hxadmin.origin import is_cross_origin, normalize_origin
 from hxadmin.pages import AdminPage, PageEndpoint, PageHandler
+from hxadmin.tables import TableView
 from hxadmin.toasts import FLASH_COOKIE, Toast, encode_flash, hx_trigger, read_flash
 from hxadmin.users import user_initials, user_label
 from hxadmin.views import ModelView
@@ -79,6 +80,7 @@ def _method_not_allowed(allowed: Sequence[str]) -> Callable[[], Awaitable[Respon
 class HxAdmin:
     current_user: Callable[..., Awaitable[Any]]
     current_session: Callable[..., Awaitable[AsyncSession]]
+    current_database: Callable[..., Awaitable[Database]]
     _localized_user: Callable[..., AsyncIterator[None]]
     _page_slot: int
 
@@ -86,7 +88,8 @@ class HxAdmin:
         self,
         app: FastAPI,
         *,
-        session: SessionDependency,
+        session: SessionDependency | None = None,
+        connection: ConnectionDependency | None = None,
         auth: AuthDependency,
         title: str = "HxAdmin",
         prefix: str = "/admin",
@@ -101,6 +104,8 @@ class HxAdmin:
         default_locale: str = "en",
         locale_resolver: Callable[[Request], str | None] | None = None,
     ) -> None:
+        if (session is None) == (connection is None):
+            raise ValueError("Configure exactly one of session or connection")
         self.default_locale = normalize_locale(default_locale)
         if self.default_locale not in SUPPORTED_LOCALES:
             raise ValueError(
@@ -132,6 +137,7 @@ class HxAdmin:
         self._page_methods: dict[str, set[str]] = {}
         self._method_fallbacks: dict[str, BaseRoute] = {}
         self._session = session
+        self._connection = connection
         self._auth = auth
         self.trusted_origins = frozenset(normalize_origin(origin) for origin in trusted_origins)
         self.templates = self._make_environment(templates_dir)
@@ -197,10 +203,27 @@ class HxAdmin:
                 )
             return user
 
-        async def current_session(
-            session_: AsyncSession = Depends(session),
-        ) -> AsyncSession:
-            return session_
+        if session is not None:
+
+            async def current_session(
+                session_: AsyncSession = Depends(session),
+            ) -> AsyncSession:
+                return session_
+
+            self.current_session = current_session
+            self.current_database = current_session
+        else:
+
+            async def orm_only() -> AsyncSession:
+                raise StarletteHTTPException(status.HTTP_404_NOT_FOUND)
+
+            async def current_connection(
+                connection_: AsyncConnection = Depends(self._connection),
+            ) -> AsyncConnection:
+                return connection_
+
+            self.current_session = orm_only
+            self.current_database = current_connection
 
         async def localized_user(
             request: Request, _: Any = Depends(current_user)
@@ -209,7 +232,6 @@ class HxAdmin:
                 yield
 
         self.current_user = current_user
-        self.current_session = current_session
         self._localized_user = localized_user
 
     def get_locale(self, request: Request) -> str:
@@ -304,12 +326,15 @@ class HxAdmin:
 
     def register[V: ModelView[Any]](self, view_cls: type[V]) -> type[V]:
         view = view_cls()
+        if isinstance(view, TableView) != (self._connection is not None):
+            dependency = "connection" if isinstance(view, TableView) else "session"
+            raise ValueError(f"{view_cls.__name__} requires a {dependency} dependency")
         if view.audit_fields and self._audit is None:
             raise ValueError(f"{view_cls.__name__}: audit_fields requires an audit table and actor")
         if view.approval_fields and self._approvals is None:
             raise ValueError(f"{view_cls.__name__}: approval_fields requires an approval table")
         if any(
-            other.model is view.model and (other.approval_fields or view.approval_fields)
+            (other.approval_fields or view.approval_fields) and other._source is view._source
             for other in self.views.values()
         ):
             raise ValueError(
@@ -418,7 +443,7 @@ class HxAdmin:
             raise ValueError(f"Page path {path!r} collides with the admin's {first!r} routes")
 
     def view_for(self, model: type[Any]) -> ModelView[Any] | None:
-        return next((v for v in self.views.values() if v.model is model), None)
+        return next((v for v in self.views.values() if v._source is model), None)
 
     def can_reach(self, request: Request, model: type[Any]) -> bool:
         """Whether rows of `model` may be offered: it has no view, or an accessible one."""

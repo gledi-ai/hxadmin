@@ -13,6 +13,74 @@ class TaskView(ModelView[Task]):
     icon = "table"  # any Lucide icon name; unknown names raise ValueError at registration
 ```
 
+## SQLAlchemy Core tables
+
+Use `TableView` with a FastAPI dependency that yields an `AsyncConnection`.
+For example, an application that already defines a `products` table and maps its rows
+to an immutable domain object can reuse that mapper.
+
+```python
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from hxadmin import HxAdmin, TableView
+from myapp.auth import current_admin_user
+from myapp.db import engine, products
+from myapp.products import Product, product_from_row
+
+
+async def get_connection() -> AsyncIterator[AsyncConnection]:
+    async with engine.connect() as connection:
+        yield connection
+
+
+admin = HxAdmin(app, connection=get_connection, auth=current_admin_user)
+
+
+@admin.register
+class ProductView(TableView[Product]):
+    table = products
+    searchable = ("name",)
+    list_filters = ("stock",)
+    export_formats = ("csv",)
+
+    def map_row(self, row: Mapping[str, Any]) -> Product:
+        return product_from_row(row)
+```
+
+The table needs a declared primary key, which can contain multiple columns. List and
+form configuration use SQLAlchemy column keys. The default mapper creates an object
+with those keys as attributes. A custom mapper can return an immutable domain object
+and use its own field names. Hxadmin keeps the original SQL values for record identity,
+forms, audit history and stale-write checks.
+
+Override `get_query(request)` to scope access. Select the table's columns and return
+one row per record. You can pass additional values to `map_row` by selecting uniquely
+labeled expressions, such as a warehouse name from a join. A newly inserted record must
+be visible through this query for the create to commit.
+
+Table views support generated CRUD, [list-cell editing](lists.md#inline-editing),
+search, sorting, scalar filters, [CSV import](import.md), [export](export.md),
+[file uploads](forms.md#file-and-image-fields), [audit history](audit.md) and
+[approvals](approvals.md). Configure audit and approval tables on the admin using
+the same database as the Core table. ORM relationship widgets, related tabs and
+inline collections are configured on `ModelView`.
+
+Display hooks, permission hooks and `validate_write` receive the mapped object.
+`on_table_save(request, connection, obj, *, created, extra)` runs after the row is
+written so the hook can use values assigned by the database. It also receives
+validated `ExtraField` inputs from interactive forms. `on_table_delete(request,
+connection, obj)` runs before deleting the row. Use the supplied connection for
+additional statements in the same transaction. Row and bulk [actions](actions.md)
+receive the connection and mapped object or list of mapped objects.
+
+Yield a request-scoped connection from `engine.connect()` and let hxadmin commit
+generated writes. Stale-write protection is enabled for edit forms and list cells
+on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
+`HxAdmin` instance. An app can mount instances under separate prefixes.
+
 ## Options
 
 | Attribute | Default | Meaning |

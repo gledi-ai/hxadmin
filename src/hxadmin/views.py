@@ -5,12 +5,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import Column, ColumnElement, Select, inspect, select
+from sqlalchemy import Column, ColumnElement, Select, Table, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import RelationshipDirection
 from starlette.requests import Request
 
 from hxadmin.actions import ACTION_ATTR, Action
+from hxadmin.audit import Snapshot, encode_values
 from hxadmin.export import ExportFormat, check_export_formats
 from hxadmin.fields import (
     ExtraField,
@@ -85,6 +86,10 @@ class ModelView[T]:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        cls._set_names()
+
+    @classmethod
+    def _set_names(cls) -> None:
         if "model" not in cls.__dict__ and not hasattr(cls, "model"):
             raise TypeError(f"{cls.__name__} must define `model`")
         if "model" in cls.__dict__:
@@ -99,7 +104,7 @@ class ModelView[T]:
 
     def __init__(self) -> None:
         owner = type(self).__name__
-        self.fields = derive_fields(self.model)
+        self.fields = derive_fields(self._source)
         column_fields = [f for f in self.fields.values() if isinstance(f, Field)]
         self.pk_names = tuple(f.name for f in column_fields if f.primary_key)
         self.list_fields = self._resolve(self.list_columns or tuple(f.name for f in column_fields))
@@ -192,12 +197,12 @@ class ModelView[T]:
         ):
             if layout:
                 validate_layout(layout, fields, self.form_inlines, f"{owner}.{option}")
-        self.create_schema: type[BaseModel] = build_schema(self.model, self.writable_fields)
+        self.create_schema: type[BaseModel] = build_schema(self._source, self.writable_fields)
         mapped_fields = tuple(
             f for f in self.writable_fields if isinstance(f, (Field, RelationField))
         )
         self.import_schema = (
-            build_schema(self.model, mapped_fields, custom_widgets=False)
+            build_schema(self._source, mapped_fields, custom_widgets=False)
             if self.import_columns
             else self.create_schema
         )
@@ -206,7 +211,7 @@ class ModelView[T]:
         self.list_edit_fields = self._resolve_list_edit_fields()
         self.approval_form_fields = self._resolve_approval_fields()
         self.approval_schema = (
-            build_schema(self.model, self.approval_form_fields)
+            build_schema(self._source, self.approval_form_fields)
             if self.approval_form_fields
             else None
         )
@@ -223,12 +228,12 @@ class ModelView[T]:
             )
             for name in protected:
                 self.list_edit_fields.pop(name, None)
-        self.edit_schema: type[BaseModel] = build_schema(self.model, self.edit_fields)
+        self.edit_schema: type[BaseModel] = build_schema(self._source, self.edit_fields)
         self.actions, self._action_attrs = self._collect_actions()
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
         self.bulk_actions = tuple(a for a in self.actions.values() if a.bulk)
         self.filters: tuple[Filter, ...] = resolve_filters(
-            owner, self.model, self.fields, self.list_filters
+            owner, self._source, self.fields, self.list_filters
         )
         check_export_formats(owner, self.export_formats)
         self.export_fields = (
@@ -257,18 +262,23 @@ class ModelView[T]:
         owner = type(self).__name__
         if len(set(self.approval_fields)) != len(self.approval_fields):
             raise ValueError(f"{owner}: approval_fields contains duplicate fields")
-        mapper = inspect(self.model, raiseerr=True)
+        source = self._source
+        if isinstance(source, Table):
+            columns, version = source.c, None
+        else:
+            mapper = inspect(source, raiseerr=True)
+            columns, version = mapper.columns, mapper.version_id_col
         edit_fields = {field.name: field for field in self.edit_fields}
         fields: list[Field] = []
         for name in self.approval_fields:
             field = edit_fields.get(name)
-            column = mapper.columns.get(name)
+            column = columns.get(name)
             if (
                 not isinstance(field, Field)
                 or field.readonly
                 or not isinstance(column, Column)
                 or column.computed is not None
-                or column is mapper.version_id_col
+                or column is version
                 or column.foreign_keys
                 or any(
                     isinstance(relation, RelationField) and name in relation.fk_columns
@@ -293,7 +303,8 @@ class ModelView[T]:
             raise ValueError(f"{owner}: list_editable contains duplicate fields")
         edit_fields = {field.name: field for field in self.edit_fields}
         list_names = {field.name for field in self.list_fields}
-        columns = inspect(self.model, raiseerr=True).columns
+        source = self._source
+        columns = source.c if isinstance(source, Table) else inspect(source, raiseerr=True).columns
         result = {}
         for name in self.list_editable:
             field = edit_fields.get(name)
@@ -310,7 +321,7 @@ class ModelView[T]:
                 not in {"text", "email", "url", "checkbox", "select", "number"}
             ):
                 raise ValueError(f"{owner}: {name!r} must be a writable scalar list column")
-            result[name] = field, build_schema(self.model, (field,), nullable_booleans=True)
+            result[name] = field, build_schema(source, (field,), nullable_booleans=True)
         return result
 
     def _render_form_layout(
@@ -354,7 +365,7 @@ class ModelView[T]:
             relations = [f for f in self.fields.values() if isinstance(f, RelationField)]
             resolved = [*columns, *relations]
         excluded = {*self.form_exclude, *self.form_inlines}
-        if self.prevent_stale_writes:
+        if self.prevent_stale_writes and not isinstance(self._source, Table):
             mapper = inspect(self.model)
             if mapper.version_id_col is not None:
                 excluded.add(mapper.get_property_by_column(mapper.version_id_col).key)
@@ -459,6 +470,7 @@ class ModelView[T]:
                 not isinstance(derived, Field)
                 or derived.kind not in ("str", "text")
                 or derived.primary_key
+                or derived.readonly
             ):
                 raise ValueError(f"{owner}: file field {name!r} must use a non-PK string column")
             if isinstance(item, ImageField):
@@ -483,6 +495,7 @@ class ModelView[T]:
             choices=derived.choices,
             default=derived.default,
             required=derived.required if item.required is None else item.required,
+            readonly=item.readonly or derived.readonly,
         )
 
     def _collect_actions(self) -> tuple[dict[str, Action], dict[str, str]]:
@@ -514,6 +527,10 @@ class ModelView[T]:
     def get_query(self, request: Request) -> Select[T]:
         return select(self.model)
 
+    @property
+    def _source(self) -> type[T] | Table:
+        return self.model
+
     def pk_of(self, obj: T) -> str:
         return pk_string_for(self.model, obj)
 
@@ -525,10 +542,22 @@ class ModelView[T]:
             return str(obj)
         return f"{self.name} {self.pk_of(obj)}"
 
+    def _record_label(self, obj: Any) -> str:
+        return self.display(obj)
+
+    def _mapped_record(self, obj: Any) -> T:
+        return obj
+
+    def _record_value(self, obj: Any, name: str) -> Any:
+        return getattr(obj, name)
+
+    def _record_snapshot(self, obj: Any, names: Sequence[str]) -> Snapshot:
+        return encode_values({name: self._record_value(obj, name) for name in names})
+
     def cell(self, obj: T, name: str) -> Any:
         if name in self.formatted:
-            return getattr(self, f"format_{name}")(obj)
-        return getattr(obj, name)
+            return getattr(self, f"format_{name}")(self._mapped_record(obj))
+        return self._record_value(obj, name)
 
     def badge_tone(self, name: str, raw: object) -> BadgeTone:
         return self.badges.get(name, {}).get(str(raw), "neutral")
@@ -586,9 +615,14 @@ class ModelView[T]:
 
     def allows_record_operation(self, request: Request, operation: RecordOperation, obj: T) -> bool:
         """Combine the view-level permission with the record-level restriction."""
-        return self.allows_operation(request, operation) and self.is_record_operation_allowed(
+        return self.allows_operation(request, operation) and self._record_operation_allowed(
             request, operation, obj
         )
+
+    def _record_operation_allowed(
+        self, request: Request, operation: RecordOperation, obj: Any
+    ) -> bool:
+        return self.is_record_operation_allowed(request, operation, self._mapped_record(obj))
 
     def allows_approval_requests(self, request: Request) -> bool:
         return bool(
@@ -617,6 +651,9 @@ class ModelView[T]:
     def is_record_action_allowed(self, request: Request, name: str, obj: T) -> bool:
         """Whether an allowed custom action may run on this specific record."""
         return True
+
+    def _record_action_allowed(self, request: Request, name: str, obj: Any) -> bool:
+        return self.is_record_action_allowed(request, name, self._mapped_record(obj))
 
     def permitted_actions(self, request: Request, *, bulk: bool) -> tuple[Action, ...]:
         """Row (or bulk) actions the current user may run, in declaration order."""

@@ -2,21 +2,22 @@ import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from math import isfinite
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import urlencode
 
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
 from hxadmin.approvals import APPROVAL_PAGE_SIZE, ApprovalDecision, ChangeRequests
-from hxadmin.audit import AuditLog, encode_values, guard_commit, snapshot
+from hxadmin.audit import AuditLog, encode_values, guard_commit
 from hxadmin.concurrency import concurrent_write
+from hxadmin.deps import Database
 from hxadmin.fields import Field
 from hxadmin.forms import (
     FormError,
@@ -28,8 +29,9 @@ from hxadmin.forms import (
     validate,
 )
 from hxadmin.i18n import gettext as _
-from hxadmin.pk import INT64_MAX, fetch_by_pks
-from hxadmin.query import fetch_one
+from hxadmin.pk import INT64_MAX
+from hxadmin.query import fetch_one, view_rows_by_key
+from hxadmin.tables import TableView
 from hxadmin.toasts import Toast
 from hxadmin.users import refresh_user
 from hxadmin.views import ModelView
@@ -39,22 +41,29 @@ if TYPE_CHECKING:
     from hxadmin.admin import HxAdmin
 
 
+async def _refresh_user(request: Request, session: Database) -> None:
+    if isinstance(session, AsyncSession):
+        await refresh_user(request, session)
+
+
 def _check_policy(
     request: Request, view: ModelView[Any], obj: Any, values: Mapping[str, object]
 ) -> None:
-    view.validate_write(request, obj, WriteProposal(values=values, extra={}, files={}))
+    view.validate_write(
+        request, view._mapped_record(obj), WriteProposal(values=values, extra={}, files={})
+    )
 
 
 async def _target(
-    request: Request, session: AsyncSession, view: ModelView[Any], key: str, *, lock: bool = False
+    request: Request, session: Database, view: ModelView[Any], key: str, *, lock: bool = False
 ) -> Any:
     query = view.get_query(request)
     if lock:
-        query = query.with_for_update(of=view.model).execution_options(populate_existing=True)
+        query = query.with_for_update(of=view._source).execution_options(populate_existing=True)
     obj = await fetch_one(session, view, query, key)
     if obj is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    if not view.is_record_operation_allowed(request, "edit", obj):
+    if not view._record_operation_allowed(request, "edit", obj):
         raise HTTPException(status.HTTP_403_FORBIDDEN)
     return obj
 
@@ -89,11 +98,11 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             raise HTTPException(status.HTTP_403_FORBIDDEN)
         return view
 
-    async def actor_id(request: Request, session: AsyncSession) -> str:
+    async def actor_id(request: Request, session: Database) -> str:
         return await session.run_sync(lambda _: audit.actor_id(request.state.hxadmin_user))
 
     async def review_target(
-        request: Request, session: AsyncSession, identity: str, request_id: int
+        request: Request, session: Database, identity: str, request_id: int
     ) -> tuple[ModelView[Any], RowMapping, Any, str]:
         view = approval_view(request, identity)
         entry = await store.get(session, identity, request_id)
@@ -101,7 +110,9 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             raise HTTPException(status.HTTP_404_NOT_FOUND)
         obj = await _target(request, session, view, entry.record_key)
         actor = await actor_id(request, session)
-        if entry.requester_id != actor and not view.is_approval_allowed(request, obj):
+        if entry.requester_id != actor and not view.is_approval_allowed(
+            request, view._mapped_record(obj)
+        ):
             raise HTTPException(status.HTTP_404_NOT_FOUND)
         return view, entry, obj, actor
 
@@ -110,7 +121,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = approval_view(request, identity)
         schema = view.approval_schema
@@ -119,7 +130,9 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         obj = await _target(request, session, view, pk)
         key = view.pk_of(obj)
         fields = view.approval_form_fields
-        baseline = await session.run_sync(lambda _: snapshot(obj, view.approval_fields))
+        baseline = await session.run_sync(
+            lambda _: view._record_snapshot(obj, view.approval_fields)
+        )
         revision = await audit.revision(session, identity, key)
         token = _baseline_token(baseline, revision)
         values = await session.run_sync(lambda _: initial_values(admin, view, obj, fields))
@@ -141,12 +154,18 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             if not 1 <= len(reason) <= 1000:
                 errors.fields["_reason"] = _("Enter a reason of up to 1,000 characters.")
             if not errors:
-                prepared = await prepare_values(admin, request, session, view, validated, fields)
+                if isinstance(session, AsyncConnection):
+                    assignments = cast(TableView[Any], view)._column_values(validated)
+                else:
+                    prepared = await prepare_values(
+                        admin, request, session, view, validated, fields
+                    )
+                    assignments = prepared.values
                 changed = await session.run_sync(
                     lambda _: {
                         name: value
-                        for name, value in prepared.values.items()
-                        if value != getattr(obj, name)
+                        for name, value in assignments.items()
+                        if value != view._record_value(obj, name)
                     }
                 )
                 for name, value in changed.items():
@@ -175,7 +194,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                                 await session.commit()
                         except DBAPIError as exc:
                             await session.rollback()
-                            await refresh_user(request, session)
+                            await _refresh_user(request, session)
                             if concurrent_write(exc):
                                 raise _write_conflict() from None
                             raise
@@ -208,7 +227,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
     async def approval_queue(
         request: Request,
         identity: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
         before: Annotated[int | None, Query(gt=0, le=INT64_MAX)] = None,
         all_requests: bool = False,
     ) -> HTMLResponse:
@@ -219,16 +238,19 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         while len(entries) <= APPROVAL_PAGE_SIZE:
             batch = await store.page(session, identity, before=cursor, pending=not all_requests)
             keys = list(dict.fromkeys(entry.record_key for entry in batch))
-            records = await fetch_by_pks(session, view.model, keys, stmt=view.get_query(request))
+            records = await view_rows_by_key(session, view, view.get_query(request), keys)
             by_key = {view.pk_of(obj): obj for obj in records}
             for entry in batch:
                 obj = by_key.get(entry.record_key)
                 if (
                     obj is not None
-                    and view.is_record_operation_allowed(request, "edit", obj)
-                    and (entry.requester_id == actor or view.is_approval_allowed(request, obj))
+                    and view._record_operation_allowed(request, "edit", obj)
+                    and (
+                        entry.requester_id == actor
+                        or view.is_approval_allowed(request, view._mapped_record(obj))
+                    )
                 ):
-                    entries.append((entry, view.display(obj)))
+                    entries.append((entry, view._record_label(obj)))
             if len(batch) < APPROVAL_PAGE_SIZE:
                 break
             cursor = batch[-1].id
@@ -258,7 +280,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         request: Request,
         identity: str,
         request_id: Annotated[int, Path(gt=0, le=INT64_MAX)],
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         view, entry, obj, actor = await review_target(request, session, identity, request_id)
         path = review_path.format(identity=identity, request_id=request_id)
@@ -284,7 +306,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         identity: str,
         request_id: Annotated[int, Path(gt=0, le=INT64_MAX)],
         decision: ApprovalDecision,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view, entry, obj, actor = await review_target(request, session, identity, request_id)
         if entry.requester_id == actor:
@@ -297,10 +319,12 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                     status.HTTP_409_CONFLICT, _("This request has already been reviewed.")
                 )
             obj = await _target(request, session, view, entry.record_key, lock=True)
-            if not view.is_approval_allowed(request, obj):
+            if not view.is_approval_allowed(request, view._mapped_record(obj)):
                 raise HTTPException(status.HTTP_403_FORBIDDEN)
             if decision == "approved":
-                baseline = await session.run_sync(lambda _: snapshot(obj, view.approval_fields))
+                baseline = await session.run_sync(
+                    lambda _: view._record_snapshot(obj, view.approval_fields)
+                )
                 revision = await audit.revision(session, identity, entry.record_key)
                 stale = baseline != entry.baseline or revision != entry.audit_revision
                 if stale:
@@ -311,19 +335,19 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                 await session.commit()
         except (FormError, IntegrityError, DataError, StaleDataError) as exc:
             await session.rollback()
-            await refresh_user(request, session)
+            await _refresh_user(request, session)
             detail = (
                 exc.message if isinstance(exc, FormError) else _("The change could not be saved.")
             )
             raise HTTPException(status.HTTP_409_CONFLICT, detail) from None
         except Exception as exc:
             await session.rollback()
-            await refresh_user(request, session)
+            await _refresh_user(request, session)
             if concurrent_write(exc):
                 raise _write_conflict() from None
             raise
         if stale:
-            await refresh_user(request, session)
+            await _refresh_user(request, session)
             raise HTTPException(
                 status.HTTP_409_CONFLICT, _("The record changed. Submit a new request for review.")
             )
@@ -340,7 +364,7 @@ async def _apply_request(
     admin: "HxAdmin",
     audit: AuditLog,
     request: Request,
-    session: AsyncSession,
+    session: Database,
     view: ModelView[Any],
     entry: RowMapping,
     obj: Any,
@@ -348,25 +372,33 @@ async def _apply_request(
 ) -> None:
     proposed = entry["values"]
     fields = [field for field in view.approval_form_fields if field.name in proposed]
-    values, errors = validate(build_schema(view.model, fields), proposed)
+    values, errors = validate(build_schema(view._source, fields), proposed)
     if errors or encode_values(values) != proposed:
         raise FormError(_("The proposed values are no longer valid. Submit a new request."))
-    prepared = await prepare_values(admin, request, session, view, values, fields)
-    _check_policy(request, view, obj, prepared.values)
-    before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-    prepared.apply(obj)
-    transaction = session.get_transaction()
-    with guard_commit(session, operation="an approval"):
-        await view.on_save(request, session, obj, created=False)
-        if session.get_transaction() is not transaction:
-            raise RuntimeError("Leave transaction control for approvals to hxadmin")
-        await session.flush()
-    await session.refresh(obj, attribute_names=view.audit_fields)
-    after = snapshot(obj, view.audit_fields)
+    before = await session.run_sync(lambda _: view._record_snapshot(obj, view.audit_fields))
+    if isinstance(session, AsyncConnection):
+        table_view = cast(TableView[Any], view)
+        assignments = table_view._column_values(values)
+        obj = await table_view._save_row(
+            request, session, obj, WriteProposal(values=assignments, extra={}, files={})
+        )
+    else:
+        prepared = await prepare_values(admin, request, session, view, values, fields)
+        assignments = prepared.values
+        _check_policy(request, view, obj, assignments)
+        prepared.apply(obj)
+        transaction = session.get_transaction()
+        with guard_commit(session, operation="an approval"):
+            await view.on_save(request, session, obj, created=False)
+            if session.get_transaction() is not transaction:
+                raise RuntimeError("Leave transaction control for approvals to hxadmin")
+            await session.flush()
+        await session.refresh(obj, attribute_names=view.audit_fields)
+    after = view._record_snapshot(obj, view.audit_fields)
     if (
         any(
-            getattr(obj, name) != prepared.values[name]
-            if name in prepared.values
+            view._record_value(obj, name) != assignments[name]
+            if name in assignments
             else after[name] != entry.baseline[name]
             for name in view.approval_fields
         )

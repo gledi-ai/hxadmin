@@ -4,7 +4,8 @@ from typing import Any, Literal, cast
 
 from sqlalchemy import JSON, Column, DateTime, Index, Integer, MetaData, String, Table, Text, select
 from sqlalchemy.engine import CursorResult, RowMapping
-from sqlalchemy.ext.asyncio import AsyncSession
+
+from hxadmin.deps import Database
 
 type ApprovalDecision = Literal["approved", "rejected"]
 
@@ -54,7 +55,7 @@ class ChangeRequests:
 
     async def submit(
         self,
-        session: AsyncSession,
+        session: Database,
         *,
         identity: str,
         key: str,
@@ -82,7 +83,7 @@ class ChangeRequests:
             raise RuntimeError("The change request insert did not return a primary key")
         return int(inserted_key[0])
 
-    async def get(self, session: AsyncSession, identity: str, request_id: int) -> RowMapping | None:
+    async def get(self, session: Database, identity: str, request_id: int) -> RowMapping | None:
         c = self.table.c
         statement = select(self.table).where(
             c.view_identity == identity, c.id == request_id, self.current_records
@@ -90,7 +91,7 @@ class ChangeRequests:
         return (await session.execute(statement)).mappings().one_or_none()
 
     async def page(
-        self, session: AsyncSession, identity: str, *, before: int | None, pending: bool
+        self, session: Database, identity: str, *, before: int | None, pending: bool
     ) -> Sequence[RowMapping]:
         c = self.table.c
         statement = select(self.table).where(c.view_identity == identity, self.current_records)
@@ -106,7 +107,7 @@ class ChangeRequests:
 
     async def decide(
         self,
-        session: AsyncSession,
+        session: Database,
         request_id: int,
         reviewer_id: str,
         decision: ApprovalDecision,
@@ -124,7 +125,7 @@ class ChangeRequests:
         )
         return cast(CursorResult[Any], result).rowcount == 1
 
-    async def mark_stale(self, session: AsyncSession, request_id: int) -> None:
+    async def mark_stale(self, session: Database, request_id: int) -> None:
         await session.execute(
             self.table.update().where(self.table.c.id == request_id).values(state="stale")
         )

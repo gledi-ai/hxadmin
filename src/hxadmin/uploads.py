@@ -1,22 +1,24 @@
 import io
 import logging
 import struct
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
 from anyio import CancelScope, to_thread
-from sqlalchemy import CursorResult, String, inspect, update
+from sqlalchemy import CursorResult, String, Table, inspect, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.types import TypeEngine
 from starlette import status
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
+from hxadmin.deps import Database
 from hxadmin.fields import FileField, FormControl, ImageField
 from hxadmin.forms import FormError
 from hxadmin.i18n import gettext as _
@@ -131,13 +133,14 @@ class PreparedFile:
 
 
 async def _file_changes(
-    session: AsyncSession,
+    session: Database,
     obj: Any,
     fields: Sequence[FormControl],
     form: FormData,
     *,
     created: bool,
     prefix: str,
+    field_value: Callable[[Any, str], Any] = getattr,
 ) -> AsyncIterator[PreparedFile]:
     for field in fields:
         if not isinstance(field, FileField):
@@ -152,7 +155,7 @@ async def _file_changes(
         previous = (
             None
             if created
-            else await session.run_sync(lambda _, name=field.name: getattr(obj, name))
+            else await session.run_sync(lambda _, name=field.name: field_value(obj, name))
         )
         if upload is None or not upload.filename:
             if (created and field.required) or (remove and not field.nullable):
@@ -166,19 +169,20 @@ async def _file_changes(
 
 
 async def prepare_files(
-    session: AsyncSession,
+    session: Database,
     obj: Any,
     fields: Sequence[FormControl],
     form: FormData,
     *,
     created: bool,
     prefix: str = "",
+    field_value: Callable[[Any, str], Any] = getattr,
 ) -> tuple[PreparedFile, ...]:
     """Validate upload intent without reading or storing file contents."""
     prepared = [
         change
         async for change in _file_changes(
-            session, obj, fields, form, created=created, prefix=prefix
+            session, obj, fields, form, created=created, prefix=prefix, field_value=field_value
         )
     ]
     return tuple(prepared)
@@ -225,6 +229,28 @@ class FileChanges:
         self, session: AsyncSession, obj: Any, change: PreparedFile, *, created: bool
     ) -> None:
         field = change.field
+        column = inspect(obj, raiseerr=True).mapper.columns[field.name]
+        key = await self._store(change, column.type)
+        if created:
+            setattr(obj, field.name, key)
+        else:
+            await self._replace(session, obj, field, change.previous, key)
+            if change.previous:
+                self._replaced.append((field.storage, change.previous))
+
+    async def store_for_table(
+        self, table: Table, prepared: Sequence[PreparedFile]
+    ) -> dict[str, str | None]:
+        values = {}
+        for change in prepared:
+            name = change.field.name
+            values[name] = await self._store(change, table.c[name].type)
+            if change.previous:
+                self._replaced.append((change.field.storage, change.previous))
+        return values
+
+    async def _store(self, change: PreparedFile, type_: TypeEngine[Any]) -> str | None:
+        field = change.field
         upload = change.upload
         key = None
         if upload is not None:
@@ -240,20 +266,9 @@ class FileChanges:
                     )
                     raise FormError(_("The file could not be stored."), field=field.name) from exc
                 self._added.append((field.storage, key))
-        column = inspect(obj, raiseerr=True).mapper.columns[field.name]
-        if (
-            key
-            and isinstance(column.type, String)
-            and column.type.length
-            and len(key) > column.type.length
-        ):
+        if key and isinstance(type_, String) and type_.length and len(key) > type_.length:
             raise FormError(_("The storage key exceeds the column length."), field=field.name)
-        if created:
-            setattr(obj, field.name, key)
-        else:
-            await self._replace(session, obj, field, change.previous, key)
-            if change.previous:
-                self._replaced.append((field.storage, change.previous))
+        return key
 
     async def _replace(
         self,

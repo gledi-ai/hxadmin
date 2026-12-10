@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, inspect, select
 from sqlalchemy.exc import DataError, IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import Mapper, RelationshipProperty, with_parent
 from starlette.datastructures import FormData, QueryParams
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -29,6 +29,7 @@ from hxadmin.concurrency import (
     edit_baseline,
     lock_edit_query,
 )
+from hxadmin.deps import Database
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
 from hxadmin.fields import (
     ExtraField,
@@ -76,7 +77,7 @@ from hxadmin.inlines import (
     related_form_fields,
 )
 from hxadmin.nav import build_dashboard, build_nav
-from hxadmin.pk import INT64_MAX, fetch_by_pks, pk_string_for
+from hxadmin.pk import INT64_MAX, pk_string_for
 from hxadmin.query import (
     apply_search,
     count_rows,
@@ -84,8 +85,11 @@ from hxadmin.query import (
     list_statement,
     parse_list_params,
     run_list,
+    view_rows,
+    view_rows_by_key,
     with_relations,
 )
+from hxadmin.tables import TableView
 from hxadmin.toasts import Toast, hx_trigger
 from hxadmin.uploads import FileChanges, PreparedFile, file_name, prepare_files, read_model_form
 from hxadmin.users import refresh_user
@@ -178,9 +182,10 @@ def _toast_only(status_code: int, toast: Toast) -> Response:
     )
 
 
-async def _rollback(request: Request, session: AsyncSession) -> None:
+async def _rollback(request: Request, session: Database) -> None:
     await session.rollback()
-    await refresh_user(request, session)
+    if isinstance(session, AsyncSession):
+        await refresh_user(request, session)
 
 
 def _list_return_url(request: Request, list_url: str) -> str:
@@ -218,7 +223,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _list_context(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         query: QueryParams | None = None,
         *,
@@ -237,8 +242,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             params,
             relation_scope=partial(admin.relation_scope, request),
         )
-        labels = await relation_labels(
-            admin, request, session, filters, params.filters, with_options=panel
+        labels = (
+            await relation_labels(
+                admin, request, session, filters, params.filters, with_options=panel
+            )
+            if isinstance(session, AsyncSession)
+            else {}
         )
         candidates = view.permitted_actions(request, bulk=False)
         row_actions_by_pk: dict[str, tuple[Action, ...]] = {}
@@ -247,7 +256,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 actions = tuple(
                     action
                     for action in candidates
-                    if view.is_record_action_allowed(request, action.name, obj)
+                    if view._record_action_allowed(request, action.name, obj)
                 )
                 if actions:
                     row_actions_by_pk[view.pk_of(obj)] = actions
@@ -263,7 +272,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         }
 
     async def _detail_context(
-        request: Request, session: AsyncSession, view: ModelView[Any], pk: str
+        request: Request, session: Database, view: ModelView[Any], pk: str
     ) -> dict[str, Any] | None:
         scalar_fields = [
             f for f in view.detail_fields if not (isinstance(f, RelationField) and f.multiple)
@@ -294,7 +303,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             "row_actions": tuple(
                 action
                 for action in view.permitted_actions(request, bulk=False)
-                if view.is_record_action_allowed(request, action.name, obj)
+                if view._record_action_allowed(request, action.name, obj)
             ),
             "collections": collections,
             "active_collection": request.query_params.get("tab"),
@@ -323,12 +332,45 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _invoke_action(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         declared: Action,
         target: Any,
     ) -> Any:
         handler = view.action_handler(declared.name)
+        if isinstance(session, AsyncConnection):
+            table_view = cast(TableView[Any], view)
+            mapped = (
+                [view._mapped_record(row) for row in target]
+                if declared.bulk
+                else view._mapped_record(target)
+            )
+            if audit is None or not declared.audit:
+                return await handler(request, session, mapped)
+            rows = target if declared.bulk else (target,)
+            fields = view.audit_fields
+            actor_id = audit.actor_id(request.state.hxadmin_user)
+            originals = [(view.pk_of(row), view._record_snapshot(row, fields)) for row in rows]
+            transaction = session.get_transaction()
+            with guard_commit(session, operation="an audited action"):
+                result = await handler(request, session, mapped)
+                if not isinstance(result, ActionResult):
+                    return result
+                if session.get_transaction() is not transaction:
+                    raise RuntimeError("Leave transaction control for audited actions to hxadmin")
+                for key, before in originals:
+                    updated = await table_view._load(session, request, key)
+                    await audit.record(
+                        session,
+                        actor_id=actor_id,
+                        identity=view.identity,
+                        key=key,
+                        operation="update",
+                        before=before,
+                        after=view._record_snapshot(updated, fields),
+                        action_name=declared.name,
+                    )
+            return result
         if audit is None or not declared.audit:
             return await handler(request, session, target)
 
@@ -363,7 +405,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _run_action(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         declared: Action,
         target: Any,
@@ -399,8 +441,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return admin.redirect(request, result.url)
         if not _is_htmx(request):
             return admin.redirect(request, back, toast=result.toast)
-        session.expire_all()
-        await refresh_user(request, session)
+        if isinstance(session, AsyncSession):
+            session.expire_all()
+            await refresh_user(request, session)
         if detail_pk is not None:
             if not view.allows_operation(request, "view"):
                 return admin.redirect(request, list_url, toast=result.toast)
@@ -419,7 +462,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     @router.get("/", name="dashboard", response_class=HTMLResponse)
     async def dashboard(
         request: Request,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         groups = await build_dashboard(admin, request, session)
         return admin.render(request, "hxadmin/dashboard.html", {"dashboard": groups})
@@ -427,7 +470,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     @router.get("/_palette", name="palette", response_class=HTMLResponse)
     async def palette(
         request: Request,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         q = request.query_params.get("q", "").strip()
         go_to = [
@@ -450,12 +493,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     q,
                     relation_scope=partial(admin.relation_scope, request),
                 ).limit(5)
-                rows = (await session.scalars(stmt)).all()
+                rows = await view_rows(session, view, stmt)
                 if not rows:
                     continue
-                labels = await session.run_sync(
-                    lambda _, view=view, rows=rows: [view.display(row) for row in rows]
-                )
+                if isinstance(session, AsyncSession):
+                    labels = await session.run_sync(
+                        lambda _, view=view, rows=rows: [view._record_label(row) for row in rows]
+                    )
+                else:
+                    labels = [view._record_label(row) for row in rows]
                 list_url = admin.url(request, f"/{view.identity}/")
                 hits = [
                     (
@@ -475,7 +521,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     async def list_view(
         request: Request,
         identity: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         view = _view(admin, request, identity)
         htmx = _is_htmx(request)
@@ -486,7 +532,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _object(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         pk: str,
         relations: Sequence[str] = (),
@@ -496,12 +542,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     ) -> Any:
         stmt = view.get_query(request)
         if lock:
-            stmt = await lock_edit_query(session, view.model, stmt)
+            stmt = await lock_edit_query(session, view._source, stmt)
         obj = await fetch_one(session, view, stmt, pk, relations=relations)
         if obj is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         # Callers gate the operation at the view level before looking up the record.
-        if record_operation is not None and not view.is_record_operation_allowed(
+        if record_operation is not None and not view._record_operation_allowed(
             request, record_operation, obj
         ):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
@@ -509,7 +555,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _edit_target(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         pk: str,
         relations: Sequence[str] = (),
@@ -637,6 +683,139 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if view.allows_operation(request, "view"):
             return admin.url(request, f"/{view.identity}/{pk}")
         return _list_return_url(request, admin.url(request, f"/{view.identity}/"))
+
+    async def _write_table(
+        request: Request,
+        connection: AsyncConnection,
+        view: TableView[Any],
+        obj: Any,
+        values: Mapping[str, Any],
+        *,
+        uploads: Sequence[PreparedFile] = (),
+        files: FileChanges | None = None,
+    ) -> Any:
+        columns = {name: value for name, value in values.items() if name in view.table.c}
+        extra = {name: value for name, value in values.items() if name not in view.table.c}
+        proposal = WriteProposal(
+            values=view._column_values(columns),
+            extra=extra,
+            files={upload.field.name: upload.intent for upload in uploads},
+        )
+        saved = await view._save_row(
+            request, connection, obj, proposal, uploads=uploads, files=files
+        )
+        if audit is not None and view.audit_fields:
+            await audit.record(
+                connection,
+                actor_id=audit.actor_id(request.state.hxadmin_user),
+                identity=view.identity,
+                key=view.pk_of(saved),
+                operation="create" if obj is None else "update",
+                before={} if obj is None else view._record_snapshot(obj, view.audit_fields),
+                after=view._record_snapshot(saved, view.audit_fields),
+            )
+        return saved
+
+    async def _save_table(
+        request: Request, connection: AsyncConnection, view: TableView[Any], pk: str | None
+    ) -> Response:
+        created = pk is None
+        fields = view.writable_fields if created else view.edit_fields
+        schema = view.create_schema if created else view.edit_schema
+        async with read_model_form(request) as form:
+            obj = None
+            conflict = False
+            baseline = None
+            if pk is not None:
+                if view.prevent_stale_writes:
+                    obj, conflict = await _edit_target(request, connection, view, pk)
+                    baseline = edit_baseline(view, obj, fields)
+                    conflict = conflict or not baseline_matches(form, baseline)
+                else:
+                    obj = await _object(request, connection, view, pk, record_operation="edit")
+
+            raw = parse_form(fields, form, created=created)
+            values, errors = validate(schema, raw)
+            if not conflict and not errors:
+                files = FileChanges()
+                committed = False
+                try:
+                    uploads = await prepare_files(
+                        connection,
+                        obj,
+                        fields,
+                        form,
+                        created=created,
+                        field_value=view._record_value,
+                    )
+                    saved = await _write_table(
+                        request, connection, view, obj, values, uploads=uploads, files=files
+                    )
+                    key = view.pk_of(saved)
+                    label = view._record_label(saved)
+                    url = _after_save(request, view, key, form.get("_then"))
+                    with CancelScope(shield=True):
+                        await connection.commit()
+                        committed = True
+                except (IntegrityError, DataError, FormError) as exc:
+                    await _rollback(request, connection)
+                    errors = _save_errors(exc, fields)
+                except Exception as exc:
+                    await _rollback(request, connection)
+                    if pk is None or not view.prevent_stale_writes or not concurrent_write(exc):
+                        raise
+                    obj = await _object(request, connection, view, pk, record_operation="edit")
+                    baseline = edit_baseline(view, obj, fields)
+                    conflict = True
+                else:
+                    done = Toast(
+                        _("%(model)s “%(label)s” created.", model=view.name, label=label)
+                        if created
+                        else _("%(model)s “%(label)s” saved.", model=view.name, label=label)
+                    )
+                    return admin.redirect(request, url, toast=done)
+                finally:
+                    await files.cleanup(committed=committed)
+
+        current_values: list[tuple[str, Any]] = []
+        if conflict:
+            errors = FormErrors(errors.fields, form=_edit_conflict_message())
+            readable = [
+                field
+                for field in fields
+                if isinstance(field, FileField)
+                or (
+                    isinstance(field, Field)
+                    and not field.readonly
+                    and field_widget(field) not in ("password", "custom")
+                )
+            ]
+            current = initial_values(admin, view, obj, readable)
+            for field in readable:
+                value = current[field.name]
+                if isinstance(field, FileField) and value:
+                    value = file_name(value)
+                current_values.append((field.label, value))
+        shown = initial_values(admin, view, None if created else obj, fields)
+        shown.update(raw)
+        for field in fields:
+            if isinstance(field, FileField):
+                removal = f"_hx_remove.{field.name}"
+                shown[removal] = form.get(removal) == "on"
+        return _render_form(
+            request,
+            view,
+            None if created else obj,
+            fields,
+            shown,
+            errors,
+            created=created,
+            baseline=baseline,
+            current_values=current_values,
+            status_code=status.HTTP_409_CONFLICT
+            if conflict
+            else status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
 
     async def _run_save_hooks(
         request: Request,
@@ -893,7 +1072,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             can_create=True,
                         )
                 await _audit_save(session, view, obj, pk, actor_id, before, created=created)
-                label = await session.run_sync(lambda _: view.display(obj))
+                label = await session.run_sync(lambda _: view._record_label(obj))
                 url = (
                     related_create.parent_url
                     if related_create is not None
@@ -1015,11 +1194,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     async def create(
         request: Request,
         identity: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "create"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        if isinstance(session, AsyncConnection):
+            return await _save_table(request, session, cast(TableView[Any], view), None)
         return await _save(
             request,
             session,
@@ -1086,7 +1267,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
     async def _commit_import(
         request: Request,
-        session: AsyncSession,
+        session: Database,
         view: ModelView[Any],
         columns: list[str],
         rows: list[CsvRow],
@@ -1106,6 +1287,26 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             with guard_commit(session, operation="a CSV import"):
                 for row in rows:
                     active_row = row
+                    if isinstance(session, AsyncConnection):
+                        obj = (
+                            await update_target(request, session, view, row, seen, confirm=True)
+                            if update
+                            else None
+                        )
+                        values = {
+                            field.name: row.values[field.name]
+                            for field in submitted_fields
+                            if field.name in row.values
+                        }
+                        try:
+                            await _write_table(
+                                request, session, cast(TableView[Any], view), obj, values
+                            )
+                        except StarletteHTTPException as exc:
+                            if exc.status_code not in (403, 404):
+                                raise
+                            raise FormError(_("No accessible record matches this row.")) from exc
+                        continue
                     before: Snapshot = {}
                     if update:
                         obj = await update_target(request, session, view, row, seen, confirm=True)
@@ -1169,7 +1370,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         )
 
     async def _handle_import(
-        request: Request, identity: str, session: AsyncSession, *, confirm: bool, update: bool
+        request: Request, identity: str, session: Database, *, confirm: bool, update: bool
     ) -> Response:
         view = _import_view(request, identity, update=update)
         try:
@@ -1202,9 +1403,26 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             prepared_for_policy = use_policy and not row.errors
             if prepared_for_policy:
                 try:
-                    await _prepare_write(request, session, view, obj, row.values, fields)
+                    if isinstance(session, AsyncConnection):
+                        table_view = cast(TableView[Any], view)
+                        values = {
+                            field.name: row.values[field.name]
+                            for field in submitted_fields
+                            if field.name in row.values
+                        }
+                        view.validate_write(
+                            request,
+                            view._mapped_record(obj),
+                            WriteProposal(
+                                values=table_view._column_values(values), extra={}, files={}
+                            ),
+                        )
+                    else:
+                        await _prepare_write(request, session, view, obj, row.values, fields)
                 except FormError as exc:
                     row.errors = _save_errors(exc, submitted_fields)
+            if isinstance(session, AsyncConnection):
+                continue
             for field in relations:
                 if not prepared_for_policy and field.name in row.values:
                     try:
@@ -1228,7 +1446,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     async def import_preview(
         request: Request,
         identity: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
         update: bool = False,
     ) -> Response:
         return await _handle_import(request, identity, session, confirm=False, update=update)
@@ -1237,7 +1455,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     async def import_confirm(
         request: Request,
         identity: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
         update: bool = False,
     ) -> Response:
         return await _handle_import(request, identity, session, confirm=True, update=update)
@@ -1383,7 +1601,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
         before: Annotated[int | None, Query(gt=0, le=INT64_MAX)] = None,
     ) -> HTMLResponse:
         view = _view(admin, request, identity)
@@ -1446,18 +1664,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         fmt: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if fmt not in view.export_formats:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         if not view.allows_operation(request, "export"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        stmt = view.get_query(request)
+        stmt = with_relations(view.get_query(request), view._source, view.export_fields)
         pks = list(dict.fromkeys(request.query_params.getlist("pks")))
         if pks:
-            loaded = with_relations(stmt, view.model, view.export_fields)
-            rows = await fetch_by_pks(session, view.model, pks, stmt=loaded)
+            rows = await view_rows_by_key(session, view, stmt, pks)
             return await export_response(admin, view, fmt, rows)
         filters = visible_filters(admin, request, view.filters)
         params = parse_list_params(request, view, filters=filters)
@@ -1478,29 +1695,33 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return admin.redirect(
                 request, f"{list_url}?{query}" if query else list_url, toast=too_many
             )
-        loaded = with_relations(stmt, view.model, view.export_fields)
-        rows = (await session.scalars(loaded)).all()
-        return await export_response(admin, view, fmt, rows)
+        return await export_response(admin, view, fmt, await view_rows(session, view, stmt))
 
     @router.api_route("/{identity}/action/{name}", methods=["GET", "POST"], name="bulk_action")
     async def bulk_action(
         request: Request,
         identity: str,
         name: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         declared = _declared(view, name, request, bulk=True)
         data = await _action_input(request)
         pks = list(dict.fromkeys(v for v in data.getlist("pks") if isinstance(v, str)))
-        objs = await fetch_by_pks(session, view.model, pks, stmt=view.get_query(request))
+        stmt = view.get_query(request)
+        if declared.audit and isinstance(session, AsyncConnection) and pks:
+            table = cast(TableView[Any], view).table
+            stmt = await lock_edit_query(
+                session, table, stmt.order_by(None).order_by(*table.primary_key)
+            )
+        objs = await view_rows_by_key(session, view, stmt, pks)
         if not objs:
             empty = Toast(_("No rows selected."), "warning")
             if _is_htmx(request):
                 return _toast_only(400, empty)
             list_url = admin.url(request, f"/{view.identity}/")
             return admin.redirect(request, _list_return_url(request, list_url), toast=empty)
-        if any(not view.is_record_action_allowed(request, name, obj) for obj in objs):
+        if any(not view._record_action_allowed(request, name, obj) for obj in objs):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return await _run_action(request, session, view, declared, objs, None)
 
@@ -1510,13 +1731,19 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         identity: str,
         pk: str,
         name: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         declared = _declared(view, name, request, bulk=False)
         data = await _action_input(request)
-        obj = await _object(request, session, view, pk)
-        if not view.is_record_action_allowed(request, name, obj):
+        obj = await _object(
+            request,
+            session,
+            view,
+            pk,
+            lock=declared.audit and isinstance(session, AsyncConnection),
+        )
+        if not view._record_action_allowed(request, name, obj):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         from_detail = view.allows_operation(request, "view") and data.get("_from") != "list"
         return await _run_action(request, session, view, declared, obj, pk if from_detail else None)
@@ -1526,7 +1753,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "edit"):
@@ -1536,12 +1763,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             request, session, view, pk, form_relations(fields), record_operation="edit"
         )
         values = initial_values(admin, view, obj, fields)
-        inlines = await load_inlines(admin, request, session, view, obj)
-        baseline = (
-            await session.run_sync(lambda _: edit_baseline(view, obj, fields))
-            if view.prevent_stale_writes
-            else None
-        )
+        baseline = None
+        if isinstance(session, AsyncSession):
+            inlines = await load_inlines(admin, request, session, view, obj)
+            if view.prevent_stale_writes:
+                baseline = await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+        else:
+            inlines = []
+            if view.prevent_stale_writes:
+                baseline = edit_baseline(view, obj, fields)
         return _render_form(
             request,
             view,
@@ -1560,7 +1790,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         identity: str,
         pk: str,
         name: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "edit"):
@@ -1571,7 +1801,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if field is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         obj = await _object(request, session, view, pk, record_operation="edit")
-        key = await session.run_sync(lambda _: getattr(obj, field.name))
+        key = await session.run_sync(lambda _: view._record_value(obj, field.name))
         if not key:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         try:
@@ -1594,11 +1824,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "edit"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        if isinstance(session, AsyncConnection):
+            return await _save_table(request, session, cast(TableView[Any], view), pk)
         fields = view.edit_fields
         if view.prevent_stale_writes:
             async with read_model_form(request) as form:
@@ -1628,7 +1860,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         identity: str,
         pk: str,
         name: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "edit"):
@@ -1676,28 +1908,41 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 before: Snapshot = {}
                 actor_id = None
                 try:
-                    if audit is not None and view.audit_fields:
-                        actor_id = await session.run_sync(
-                            lambda _: audit.actor_id(request.state.hxadmin_user)
+                    if isinstance(session, AsyncConnection):
+                        saved = await _write_table(
+                            request, session, cast(TableView[Any], view), obj, values
                         )
-                        before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-                    if _has_write_policy(view):
-                        prepared = await _prepare_write(request, session, view, obj, values, fields)
-                        prepared.assignments.apply(obj)
+                        label = view._record_label(saved)
                     else:
-                        await apply(admin, request, session, view, obj, values, fields)
-                    transaction = session.get_transaction()
-                    with guard_commit(session, operation="a list edit"):
-                        await _run_save_hooks(
-                            request, session, view, obj, fields, values, created=False
-                        )
-                        if baseline is not None and session.get_transaction() is not transaction:
-                            raise RuntimeError(
-                                "Leave transaction control for a protected edit to hxadmin"
+                        if audit is not None and view.audit_fields:
+                            actor_id = await session.run_sync(
+                                lambda _: audit.actor_id(request.state.hxadmin_user)
                             )
-                        await session.flush()
-                    await _audit_save(session, view, obj, pk, actor_id, before, created=False)
-                    label = await session.run_sync(lambda _: view.display(obj))
+                            before = await session.run_sync(
+                                lambda _: snapshot(obj, view.audit_fields)
+                            )
+                        if _has_write_policy(view):
+                            prepared = await _prepare_write(
+                                request, session, view, obj, values, fields
+                            )
+                            prepared.assignments.apply(obj)
+                        else:
+                            await apply(admin, request, session, view, obj, values, fields)
+                        transaction = session.get_transaction()
+                        with guard_commit(session, operation="a list edit"):
+                            await _run_save_hooks(
+                                request, session, view, obj, fields, values, created=False
+                            )
+                            if (
+                                baseline is not None
+                                and session.get_transaction() is not transaction
+                            ):
+                                raise RuntimeError(
+                                    "Leave transaction control for a protected edit to hxadmin"
+                                )
+                            await session.flush()
+                        await _audit_save(session, view, obj, pk, actor_id, before, created=False)
+                        label = await session.run_sync(lambda _: view._record_label(obj))
                     with CancelScope(shield=True):
                         await session.commit()
                 except (IntegrityError, DataError, FormError) as exc:
@@ -1714,8 +1959,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     done = Toast(_("%(model)s “%(label)s” saved.", model=view.name, label=label))
                     if not _is_htmx(request):
                         return admin.redirect(request, list_url, toast=done)
-                    session.expire_all()
-                    await refresh_user(request, session)
+                    if isinstance(session, AsyncSession):
+                        session.expire_all()
+                        await refresh_user(request, session)
                     context = await _list_context(request, session, view)
                     response = admin.render(request, "hxadmin/list/_table.html", context)
                     response.headers.update(
@@ -1761,35 +2007,59 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> Response:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "delete"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        obj = await _object(request, session, view, pk, record_operation="delete")
-        label = await session.run_sync(lambda _: view.display(obj))
         audit_context = None
+        label = ""
         try:
-            if audit is not None and view.audit_fields:
-                actor_id = await session.run_sync(
-                    lambda _: audit.actor_id(request.state.hxadmin_user)
-                )
-                before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
-                audit_context = actor_id, view.pk_of(obj), before
-            await view.on_delete(request, session, obj)
-            await session.delete(obj)
-            if audit is not None and audit_context is not None:
-                actor_id, record_key, before = audit_context
-                await session.flush()
-                await audit.record(
+            if isinstance(session, AsyncConnection):
+                obj = await _object(
+                    request,
                     session,
-                    actor_id=actor_id,
-                    identity=view.identity,
-                    key=record_key,
-                    operation="delete",
-                    before=before,
-                    after={},
+                    view,
+                    pk,
+                    record_operation="delete",
+                    lock=view.prevent_stale_writes,
                 )
+                label = view._record_label(obj)
+                if not await cast(TableView[Any], view)._delete(session, request, obj):
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+                if audit is not None and view.audit_fields:
+                    await audit.record(
+                        session,
+                        actor_id=audit.actor_id(request.state.hxadmin_user),
+                        identity=view.identity,
+                        key=view.pk_of(obj),
+                        operation="delete",
+                        before=view._record_snapshot(obj, view.audit_fields),
+                        after={},
+                    )
+            else:
+                obj = await _object(request, session, view, pk, record_operation="delete")
+                label = await session.run_sync(lambda _: view._record_label(obj))
+                if audit is not None and view.audit_fields:
+                    actor_id = await session.run_sync(
+                        lambda _: audit.actor_id(request.state.hxadmin_user)
+                    )
+                    before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
+                    audit_context = actor_id, view.pk_of(obj), before
+                await view.on_delete(request, session, obj)
+                await session.delete(obj)
+                if audit is not None and audit_context is not None:
+                    actor_id, record_key, before = audit_context
+                    await session.flush()
+                    await audit.record(
+                        session,
+                        actor_id=actor_id,
+                        identity=view.identity,
+                        key=record_key,
+                        operation="delete",
+                        before=before,
+                        after={},
+                    )
             await session.commit()
         except IntegrityError as exc:
             await _rollback(request, session)
@@ -1802,8 +2072,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     label=label,
                 ),
             ) from None
-        except Exception:
+        except Exception as exc:
             await _rollback(request, session)
+            if isinstance(session, AsyncConnection) and concurrent_write(exc):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail=_edit_conflict_message()
+                ) from None
             raise
         deleted = Toast(_("%(model)s “%(label)s” deleted.", model=view.name, label=label))
         list_url = admin.url(request, f"/{view.identity}/")
@@ -1814,7 +2088,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         identity: str,
         pk: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "view"):

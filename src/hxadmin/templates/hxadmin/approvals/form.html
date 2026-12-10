@@ -2,7 +2,7 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% set heading = gettext('Request a change') %}
 {% block title %}{{ heading }} · {{ admin.title }}{% endblock %}
-{% block breadcrumb %}<a href="{{ record_url }}" class="hover:underline">{{ view.display(obj) }}</a>{% endblock %}
+{% block breadcrumb %}<a href="{{ record_url }}" class="hover:underline">{{ view._record_label(obj) }}</a>{% endblock %}
 {% block content %}
 <div class="mb-4 max-w-[720px]">
   <h1 class="text-xl font-semibold">{{ heading }}</h1>

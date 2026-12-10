@@ -9,6 +9,7 @@ from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormT
 from hxadmin.forms import FormError
 from hxadmin.pages import Page
 from hxadmin.storage import FileStorage, LocalFileStorage
+from hxadmin.tables import TableView
 from hxadmin.views import BadgeTone, ModelOperation, ModelView, RecordOperation
 from hxadmin.write_policy import WriteParent, WriteProposal
 
@@ -35,6 +36,7 @@ __all__ = [
     "Page",
     "RecordOperation",
     "RelationField",
+    "TableView",
     "WriteParent",
     "WriteProposal",
     "__version__",

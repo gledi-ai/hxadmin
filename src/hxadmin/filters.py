@@ -11,6 +11,7 @@ from sqlalchemy import (
     Enum,
     Select,
     String,
+    Table,
     Time,
     and_,
     inspect,
@@ -102,19 +103,28 @@ def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _resolve_one(owner: str, model: type[Any], field: Field | RelationField) -> Filter:
+def _resolve_one(owner: str, model: type[Any] | Table, field: Field | RelationField) -> Filter:
     if isinstance(field, RelationField):
         if field.multiple:
             raise ValueError(f"{owner}: cannot filter on to-many relation {field.name!r}")
         if not field.fk_columns:
             raise ValueError(f"{owner}: cannot filter on non-many-to-one relation {field.name!r}")
         return Filter(field.name, field.label, "relation", field, not field.required)
+    columns = model.c if isinstance(model, Table) else cast(Mapper[Any], inspect(model)).columns
     if field.kind in ("enum", "bool"):
         choices = field.choices if field.kind == "enum" else _BOOL_CHOICES
-        return Filter(field.name, field.label, "choice", field, field.nullable, choices)
+        return Filter(
+            field.name,
+            field.label,
+            "choice",
+            field,
+            field.nullable,
+            choices,
+            column_type=columns[field.name].type,
+        )
     if field.kind in _RANGE_INPUTS:
         input_type = _RANGE_INPUTS[field.kind]
-        type_ = cast(Mapper[Any], inspect(model)).columns[field.name].type
+        type_ = columns[field.name].type
         return Filter(
             field.name, field.label, "range", field, field.nullable, (), input_type, type_
         )
@@ -125,7 +135,7 @@ def _resolve_one(owner: str, model: type[Any], field: Field | RelationField) -> 
 
 def resolve_filters(
     owner: str,
-    model: type[Any],
+    model: type[Any] | Table,
     fields: Mapping[str, Field | RelationField],
     names: Sequence[str],
 ) -> tuple[Filter, ...]:
@@ -241,10 +251,10 @@ def parse_filters(filters: Sequence[Filter], source: QueryParams) -> tuple[Filte
     return tuple(active)
 
 
-def _choice_value(model: type[Any], filter_: Filter, raw: str) -> Any:
+def _choice_value(filter_: Filter, raw: str) -> Any:
     if filter_.field.kind == "bool":
         return raw == "true"
-    type_ = cast(Mapper[Any], inspect(model)).columns[filter_.name].type
+    type_ = filter_.column_type
     if isinstance(type_, Enum) and type_.enum_class is not None:
         return next(m for m in type_.enum_class if str(m.value) == raw)
     return raw
@@ -255,7 +265,7 @@ def _bound(filter_: Filter, raw: str) -> Any:
     return value if filter_.column_type is None else wide_literal(filter_.column_type, value)
 
 
-def _clause(model: type[Any], filter_: Filter, value: FilterValue) -> ColumnElement[bool]:
+def _clause(model: type[Any] | Table, filter_: Filter, value: FilterValue) -> ColumnElement[bool]:
     field = filter_.field
     conditions: list[ColumnElement[bool]] = []
     if isinstance(field, RelationField):
@@ -265,10 +275,10 @@ def _clause(model: type[Any], filter_: Filter, value: FilterValue) -> ColumnElem
             conditions.append(relation.has(or_(*matches)))
         missing = and_(*(getattr(model, name).is_(None) for name in field.fk_columns))
     else:
-        column = getattr(model, field.name)
+        column = model.c[field.name] if isinstance(model, Table) else getattr(model, field.name)
         missing = column.is_(None)
         if filter_.kind == "choice" and value.values:
-            conditions.append(column.in_([_choice_value(model, filter_, v) for v in value.values]))
+            conditions.append(column.in_([_choice_value(filter_, v) for v in value.values]))
         elif filter_.kind == "text" and value.values:
             pattern = f"%{escape_like(value.values[0])}%"
             conditions.append(column.cast(String).ilike(pattern, escape="\\"))
@@ -285,7 +295,7 @@ def _clause(model: type[Any], filter_: Filter, value: FilterValue) -> ColumnElem
 
 def apply_filters(
     stmt: Select[Any],
-    model: type[Any],
+    model: type[Any] | Table,
     filters: Sequence[Filter],
     values: Sequence[FilterValue],
 ) -> Select[Any]:

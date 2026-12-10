@@ -21,8 +21,9 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.engine import RowMapping
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from hxadmin.deps import Database
 
 type AuditOperation = Literal["create", "update", "delete"]
 type Snapshot = dict[str, Any]
@@ -60,15 +61,19 @@ def encode_values(values: Mapping[str, Any]) -> Snapshot:
 
 
 @contextmanager
-def guard_commit(session: AsyncSession, *, operation: str) -> Generator[None]:
-    def before_commit(_: Session) -> None:
+def guard_commit(session: Database, *, operation: str) -> Generator[None]:
+    def before_commit(_: Any) -> None:
         raise RuntimeError(f"Leave the commit of {operation} to hxadmin")
 
-    event.listen(session.sync_session, "before_commit", before_commit)
+    if isinstance(session, AsyncConnection):
+        target, event_name = session.sync_connection, "commit"
+    else:
+        target, event_name = session.sync_session, "before_commit"
+    event.listen(target, event_name, before_commit)
     try:
         yield
     finally:
-        event.remove(session.sync_session, "before_commit", before_commit)
+        event.remove(target, event_name, before_commit)
 
 
 class AuditLog:
@@ -82,14 +87,14 @@ class AuditLog:
             raise ValueError("audit_actor must return a non-empty string")
         return actor_id
 
-    async def revision(self, session: AsyncSession, identity: str, key: str) -> int:
+    async def revision(self, session: Database, identity: str, key: str) -> int:
         c = self.table.c
         statement = select(func.max(c.id)).where(c.view_identity == identity, c.record_key == key)
         return (await session.scalar(statement)) or 0
 
     async def record(
         self,
-        session: AsyncSession,
+        session: Database,
         *,
         actor_id: str,
         identity: str,
@@ -120,7 +125,7 @@ class AuditLog:
             )
 
     async def history(
-        self, session: AsyncSession, identity: str, key: str, *, before: int | None
+        self, session: Database, identity: str, key: str, *, before: int | None
     ) -> Sequence[RowMapping]:
         c = self.table.c
         record = (c.view_identity == identity, c.record_key == key)

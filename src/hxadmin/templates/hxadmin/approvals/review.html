@@ -7,7 +7,7 @@
 {% block content %}
 <div class="mb-4 max-w-[720px]">
   <h1 class="text-xl font-semibold">{{ heading }}</h1>
-  <a href="{{ record_url }}" class="text-sm text-accent hover:underline">{{ view.display(obj) }}</a>
+  <a href="{{ record_url }}" class="text-sm text-accent hover:underline">{{ view._record_label(obj) }}</a>
 </div>
 <div class="max-w-[720px] space-y-4">
   {% call m.card() %}

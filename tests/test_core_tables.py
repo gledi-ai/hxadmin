@@ -1,0 +1,445 @@
+import re
+from base64 import b64encode
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from sqlite3 import connect
+from threading import Barrier
+from typing import Any
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import URL, Column, Date, Integer, MetaData, Select, String, Table, select
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from starlette.requests import Request
+
+from hxadmin import (
+    ActionResult,
+    ExtraField,
+    FileField,
+    FormError,
+    HxAdmin,
+    LocalFileStorage,
+    TableView,
+    WriteProposal,
+    action,
+    define_approval_table,
+    define_audit_table,
+)
+
+
+@dataclass(frozen=True)
+class Product:
+    sku: int
+    title: str
+    quantity: int
+    warehouse: int
+
+
+@dataclass(frozen=True)
+class Staff:
+    account: int
+    name: str
+
+
+@pytest.fixture
+def core_admin(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
+    database = tmp_path / "products.db"
+    engine = create_async_engine(URL.create("sqlite+aiosqlite", database=str(database)))
+    products = Table(
+        "products",
+        MetaData(),
+        Column("product_id", Integer, key="id", primary_key=True),
+        Column("account", Integer, nullable=False, server_default="1"),
+        Column("name", String(32), nullable=False, unique=True),
+        Column("stock", Integer, nullable=False, server_default="5"),
+        Column("status", String(12), nullable=False, server_default="active"),
+        Column("attachment", String(200)),
+        Column("note", String(200)),
+    )
+    labels = Table(
+        "labels",
+        products.metadata,
+        Column("day", Date, primary_key=True),
+        Column("code", String(120), primary_key=True),
+        Column("label", String(20), nullable=False),
+    )
+    storage = LocalFileStorage(tmp_path / "uploads")
+    audit_table = define_audit_table(products.metadata)
+    approval_table = define_approval_table(products.metadata)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        async with engine.begin() as conn:
+            await conn.run_sync(products.metadata.create_all)
+            await conn.execute(
+                products.insert(),
+                [
+                    {"account": 1, "name": "Apples", "stock": 3},
+                    {"account": 1, "name": "Pears", "stock": 7},
+                    {"account": 2, "name": "Oranges", "stock": 12},
+                ],
+            )
+            await conn.execute(
+                labels.insert().values(
+                    day=date(2026, 12, 10), code="west;\u03b1/#?", label="Grocery"
+                )
+            )
+        yield
+        await engine.dispose()
+
+    async def connection() -> AsyncIterator[AsyncConnection]:
+        async with engine.connect() as conn:
+            yield conn
+
+    def auth(request: Request) -> Staff:
+        if request.headers.get("x-account") != "1":
+            raise HTTPException(401)
+        return Staff(1, request.headers.get("x-operator", "Ada"))
+
+    app = FastAPI(lifespan=lifespan)
+    admin = HxAdmin(
+        app,
+        connection=connection,
+        auth=auth,
+        audit_table=audit_table,
+        audit_actor=lambda staff: staff.name,
+        approval_table=approval_table,
+    )
+
+    @admin.register
+    class Products(TableView[Product]):
+        table = products
+        form_fields = (
+            "name",
+            "stock",
+            "status",
+            FileField("attachment", storage),
+            ExtraField("notification", "str"),
+        )
+        searchable = ("name",)
+        list_columns = ("id", "account", "name", "stock")
+        list_filters = ("stock",)
+        list_editable = ("stock",)
+        export_formats = ("csv",)
+        audit_fields = ("name", "stock", "status")
+        approval_fields = ("status",)
+        import_columns = ("name", "stock")
+        import_match_fields = ("id",)
+        import_update_columns = ("stock",)
+
+        def get_query(self, request: Request) -> Select[Any]:
+            return select(self.table, self.table.c.account.label("warehouse")).where(
+                self.table.c.account == request.state.hxadmin_user.account
+            )
+
+        def map_row(self, row: Mapping[str, Any]) -> Product:
+            return Product(
+                sku=row["id"], title=row["name"], quantity=row["stock"], warehouse=row["warehouse"]
+            )
+
+        def display(self, obj: Product) -> str:
+            return f"{obj.title} in stock"
+
+        def format_name(self, obj: Product) -> str:
+            return obj.title.upper()
+
+        def is_record_operation_allowed(
+            self, request: Request, operation: str, obj: Product
+        ) -> bool:
+            return operation != "delete" or obj.quantity < 7
+
+        def is_approval_allowed(self, request: Request, obj: Product) -> bool:
+            return request.state.hxadmin_user.name == "Benoit" and obj.sku == 1
+
+        async def on_table_save(
+            self,
+            request: Request,
+            connection: AsyncConnection,
+            obj: Product,
+            *,
+            created: bool,
+            extra: Mapping[str, object],
+        ) -> None:
+            if extra.get("notification"):
+                await connection.execute(
+                    self.table.update()
+                    .where(self.table.c.id == obj.sku)
+                    .values(note=extra["notification"])
+                )
+
+        def validate_write(
+            self, request: Request, obj: Product | None, proposal: WriteProposal
+        ) -> None:
+            stock = proposal.values.get("stock")
+            if isinstance(stock, int) and stock < 0:
+                raise FormError("Stock must be positive.", field="stock")
+
+        @action("restock", audit=True)
+        async def restock(
+            self, request: Request, conn: AsyncConnection, obj: Product
+        ) -> ActionResult:
+            await conn.execute(
+                self.table.update().where(self.table.c.id == obj.sku).values(stock=obj.quantity + 1)
+            )
+            return ActionResult.message("Restocked")
+
+    @admin.register
+    class Labels(TableView):
+        table = labels
+
+    with TestClient(app, headers={"X-Account": "1"}, follow_redirects=False) as client:
+        yield client, database
+
+
+def baseline(html: str) -> str:
+    match = re.search(r'name="_hx_edit_baseline" value="([^"]+)"', html)
+    assert match
+    return match[1]
+
+
+def test_core_reads_use_scope_and_application_mapping(core_admin: tuple[TestClient, Path]) -> None:
+    client, _ = core_admin
+    assert client.get("/admin/products/", headers={"X-Account": "2"}).status_code == 401
+    assert client.get("/admin/").status_code == 200
+    listing = client.get("/admin/products/?sort=stock&dir=desc")
+    assert listing.status_code == 200
+    assert listing.text.index("PEARS") < listing.text.index("APPLES")
+    assert "ORANGES" not in listing.text
+    results = client.get("/admin/products/?q=pear&f.stock.min=5")
+    assert results.status_code == 200
+    assert "PEARS" in results.text
+    assert "APPLES" not in results.text
+    assert "Apples in stock" in client.get("/admin/_palette?q=apple").text
+    assert "Apples in stock" in client.get("/admin/products/1").text
+    assert client.get("/admin/products/3").status_code == 404
+    assert client.get("/admin/products/invalid").status_code == 404
+    export = client.get("/admin/products/_export/csv?pks=2&pks=3&pks=1")
+    assert export.status_code == 200
+    assert export.content.decode("utf-8-sig").splitlines() == [
+        "Id,Account,Name,Stock",
+        "2,1,PEARS,7",
+        "1,1,APPLES,3",
+    ]
+
+
+def test_core_create_validate_and_delete(core_admin: tuple[TestClient, Path]) -> None:
+    client, _ = core_admin
+    create = "/admin/products/new"
+    assert client.get(create).status_code == 200
+    invalid = client.post(create, data={"name": "Melons", "stock": "-1"})
+    assert invalid.status_code == 422
+    assert "Stock must be positive." in invalid.text
+    assert client.post(create, data={"name": "Apples"}).status_code == 422
+    saved = client.post(create, data={"name": "Melons", "account": "2"})
+    assert saved.status_code == 303
+    location = saved.headers["location"]
+    assert location == "/admin/products/4"
+    assert "Melons in stock" in client.get(location).text
+    assert client.post("/admin/products/2/delete").status_code == 403
+    assert client.post("/admin/products/3/delete").status_code == 404
+    assert client.post(f"{location}/delete").status_code == 303
+    assert client.get(location).status_code == 404
+
+
+def test_core_stale_edit_preserves_draft(core_admin: tuple[TestClient, Path]) -> None:
+    client, database = core_admin
+    edit = "/admin/products/1/edit"
+    submitted = baseline(client.get(edit).text)
+    with closing(connect(database)) as conn, conn:
+        conn.execute("UPDATE products SET name = 'Fresh apples' WHERE product_id = 1")
+    conflict = client.post(
+        edit, data={"name": "Apples", "stock": "6", "_hx_edit_baseline": submitted}
+    )
+    assert conflict.status_code == 409
+    assert "Fresh apples" in conflict.text
+    assert 'value="Apples"' in conflict.text
+    assert 'value="6"' in conflict.text
+    saved = client.post(
+        edit,
+        data={
+            "name": "Fresh apples",
+            "stock": "6",
+            "id": "2",
+            "_hx_edit_baseline": baseline(conflict.text),
+        },
+    )
+    assert saved.status_code == 303
+    with closing(connect(database)) as conn:
+        assert conn.execute(
+            "SELECT product_id, name, stock FROM products WHERE account = 1 ORDER BY product_id"
+        ).fetchall() == [(1, "Fresh apples", 6), (2, "Pears", 7)]
+
+
+def test_core_concurrent_edits_commit_once(core_admin: tuple[TestClient, Path]) -> None:
+    client, database = core_admin
+    edit = "/admin/products/1/edit"
+    browser_baseline = baseline(client.get(edit).text)
+    starting = Barrier(2)
+
+    def save(name: str) -> tuple[str, int]:
+        starting.wait(timeout=5)
+        response = client.post(
+            edit, data={"name": name, "stock": "3", "_hx_edit_baseline": browser_baseline}
+        )
+        return name, response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = dict(pool.map(save, ["Green apples", "Red apples"]))
+    assert sorted(results.values()) == [303, 409]
+    with closing(connect(database)) as conn:
+        row = conn.execute("SELECT name FROM products WHERE product_id = 1").fetchone()
+    assert row is not None
+    assert results[row[0]] == 303
+
+
+def test_core_list_edit_and_action_audit(core_admin: tuple[TestClient, Path]) -> None:
+    client, _ = core_admin
+    editor = "/admin/products/1/_edit/stock"
+    headers = {"HX-Request": "true"}
+    token = baseline(client.get(editor, headers=headers).text)
+    assert client.post("/admin/products/1/action/restock").status_code == 303
+    conflict = client.post(editor, headers=headers, data={"value": "8", "_hx_edit_baseline": token})
+    assert conflict.status_code == 409
+    assert 'value="8"' in conflict.text
+    assert (
+        client.post(
+            editor, data={"value": "8", "_hx_edit_baseline": baseline(conflict.text)}
+        ).status_code
+        == 303
+    )
+    history = client.get("/admin/products/_history/1")
+    assert history.status_code == 200
+    assert "Restock" in history.text or "restock" in history.text
+    assert "Ada" in history.text
+
+
+def test_core_approvals_use_persisted_values(core_admin: tuple[TestClient, Path]) -> None:
+    client, database = core_admin
+    form = "/admin/products/1/_request-change"
+    match = re.search(r'name="_baseline" value="([^"]+)"', client.get(form).text)
+    assert match
+    submitted = client.post(
+        form, data={"_baseline": match[1], "_reason": "Seasonal stock", "status": "archived"}
+    )
+    assert submitted.status_code == 303
+    approve = submitted.headers["location"] + "/approved"
+    assert client.post(approve).status_code == 403
+    reviewer = {"X-Operator": "Benoit"}
+    assert "Apples" in client.get("/admin/products/_approvals/queue", headers=reviewer).text
+    assert client.post(approve, headers=reviewer).status_code == 303
+    with closing(connect(database)) as conn:
+        assert conn.execute("SELECT status FROM products WHERE product_id = 1").fetchone() == (
+            "archived",
+        )
+
+
+def test_core_csv_import_commits_or_rolls_back_the_set(core_admin: tuple[TestClient, Path]) -> None:
+    client, database = core_admin
+    confirm = "/admin/products/_import/confirm"
+    assert (
+        client.post(
+            confirm, files={"csv": (None, b64encode(b"name,stock\nPlums,10\nApples,2\n").decode())}
+        ).status_code
+        == 422
+    )
+    with closing(connect(database)) as conn:
+        assert conn.execute("SELECT count(*) FROM products WHERE name = 'Plums'").fetchone() == (0,)
+
+    assert (
+        client.post(
+            confirm, files={"csv": (None, b64encode(b"name,stock\nPlums,10\n").decode())}
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"{confirm}?update=true",
+            files={"csv": (None, b64encode(b"id,stock\n1,20\n3,30\n").decode())},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"{confirm}?update=true", files={"csv": (None, b64encode(b"id,stock\n1,20\n").decode())}
+        ).status_code
+        == 303
+    )
+    with closing(connect(database)) as conn:
+        assert conn.execute("SELECT stock FROM products WHERE product_id = 1").fetchone() == (20,)
+        assert conn.execute("SELECT stock FROM products WHERE product_id = 3").fetchone() == (12,)
+
+
+def test_core_upload_rolls_back_stored_file_and_runs_save_hook(
+    core_admin: tuple[TestClient, Path],
+) -> None:
+    client, database = core_admin
+    edit = "/admin/products/1/edit"
+    download = "/admin/products/1/_file/attachment"
+    saved = client.post(
+        edit,
+        data={
+            "name": "Apples",
+            "stock": "3",
+            "notification": "notify receiving",
+            "_hx_edit_baseline": baseline(client.get(edit).text),
+        },
+        files={"attachment": ("receipt.txt", b"initial")},
+    )
+    assert saved.status_code == 303
+    assert client.get(download).content == b"initial"
+    with closing(connect(database)) as conn:
+        assert conn.execute("SELECT note FROM products WHERE product_id = 1").fetchone() == (
+            "notify receiving",
+        )
+
+    failed = client.post(
+        edit,
+        data={
+            "name": "Pears",
+            "stock": "3",
+            "_hx_edit_baseline": baseline(client.get(edit).text),
+        },
+        files={"attachment": ("replacement.txt", b"discard")},
+    )
+    assert failed.status_code == 422
+    assert client.get(download).content == b"initial"
+    assert [p.name for p in (database.parent / "uploads").glob("*/*")] == ["receipt.txt"]
+
+    removed = client.post(
+        edit,
+        data={
+            "name": "Apples",
+            "stock": "3",
+            "_hx_remove.attachment": "on",
+            "_hx_edit_baseline": baseline(client.get(edit).text),
+        },
+    )
+    assert removed.status_code == 303
+    assert client.get(download).status_code == 404
+    assert not list((database.parent / "uploads").glob("*/*"))
+
+
+def test_core_composite_key_round_trips_through_record_routes(
+    core_admin: tuple[TestClient, Path],
+) -> None:
+    client, _ = core_admin
+    listing = client.get("/admin/labels/")
+    match = re.search(r'href="(/admin/labels/2026-12-10;[^"]+)"', listing.text)
+    assert match
+    detail = match[1]
+    assert "Grocery" in client.get(detail).text
+    edit = f"{detail}/edit"
+    assert (
+        client.post(
+            edit, data={"label": "Produce", "_hx_edit_baseline": baseline(client.get(edit).text)}
+        ).status_code
+        == 303
+    )
+    assert "Produce" in client.get(detail).text
+    assert client.post(f"{detail}/delete").status_code == 303
+    assert client.get(detail).status_code == 404

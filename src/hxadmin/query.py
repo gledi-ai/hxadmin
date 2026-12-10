@@ -1,20 +1,41 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from math import ceil
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlencode
 
-from sqlalchemy import ColumnElement, Select, String, case, false, func, inspect, or_, select, true
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    String,
+    Table,
+    and_,
+    case,
+    false,
+    func,
+    inspect,
+    or_,
+    select,
+    true,
+)
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import aliased, selectinload
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 
+from hxadmin.deps import Database
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
+from hxadmin.pk import fetch_by_pks
+from hxadmin.tables import TableView
 from hxadmin.views import ModelView, SortDir
 
 type RelationScope = Callable[[type[Any]], Select[Any] | None]
+
+
+def _column(view: ModelView[Any], name: str) -> Any:
+    source = view._source
+    return source.c[name] if isinstance(source, Table) else getattr(source, name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +160,7 @@ def apply_search(
     for name in view.searchable:
         related = view.related_query_columns.get(name)
         if related is None:
-            matches.append(getattr(view.model, name).cast(String).ilike(pattern, escape="\\"))
+            matches.append(_column(view, name).cast(String).ilike(pattern, escape="\\"))
             continue
         field, column = related
         target = aliased(field.target)
@@ -151,13 +172,13 @@ def apply_search(
     return stmt.where(or_(*matches))
 
 
-async def count_rows(session: AsyncSession, stmt: Select[Any]) -> int:
+async def count_rows(session: Database, stmt: Select[Any]) -> int:
     """Row count of `stmt`, ignoring its ORDER BY."""
     total = await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
     return total or 0
 
 
-async def count_many(session: AsyncSession, stmts: Sequence[Select[Any]]) -> list[int]:
+async def count_many(session: Database, stmts: Sequence[Select[Any]]) -> list[int]:
     """Row counts of several statements in one round trip, in order, ignoring ORDER BY."""
     if not stmts:
         return []
@@ -178,13 +199,13 @@ def list_statement(
 ) -> Select[Any]:
     """`stmt` narrowed by the list's search and filters, ordered by its sort with the pk last."""
     stmt = apply_search(stmt, view, params.q, relation_scope=relation_scope)
-    stmt = apply_filters(stmt, view.model, view.filters, params.filters)
-    pk_columns = [getattr(view.model, name) for name in view.pk_names]
+    stmt = apply_filters(stmt, view._source, view.filters, params.filters)
+    pk_columns = [_column(view, name) for name in view.pk_names]
     if params.sort is None:
         return stmt.order_by(*pk_columns)
     related = view.related_query_columns.get(params.sort)
     if related is None:
-        column = getattr(view.model, params.sort)
+        column = _column(view, params.sort)
         null_order = ()
     else:
         field, name = related
@@ -199,7 +220,7 @@ def list_statement(
 
 
 def with_relations(
-    stmt: Select[Any], model: type[Any], fields: Sequence[FormControl]
+    stmt: Select[Any], model: type[Any] | Table, fields: Sequence[FormControl]
 ) -> Select[Any]:
     """`stmt` eager-loading every relation among `fields`."""
     return stmt.options(
@@ -207,8 +228,34 @@ def with_relations(
     )
 
 
+async def view_rows(session: Database, view: ModelView[Any], stmt: Select[Any]) -> Sequence[Any]:
+    if isinstance(session, AsyncConnection):
+        table_view = cast(TableView[Any], view)
+        rows = (await session.execute(stmt)).mappings().all()
+        return [table_view._from_row(row) for row in rows]
+    return (await session.scalars(stmt)).all()
+
+
+async def view_rows_by_key(
+    session: Database, view: ModelView[Any], stmt: Select[Any], keys: Sequence[str]
+) -> list[Any]:
+    if not isinstance(session, AsyncConnection):
+        return await fetch_by_pks(session, view.model, keys, stmt=stmt)
+    clauses = []
+    for key in keys:
+        try:
+            clauses.append(and_(*view.pk_clauses(key)))
+        except ValueError:
+            continue
+    if not clauses:
+        return []
+    rows = await view_rows(session, view, stmt.where(or_(*clauses)))
+    by_key = {view.pk_of(row): row for row in rows}
+    return [by_key[key] for key in keys if key in by_key]
+
+
 async def run_list(
-    session: AsyncSession,
+    session: Database,
     view: ModelView[Any],
     stmt: Select[Any],
     params: ListParams,
@@ -220,14 +267,14 @@ async def run_list(
     pages = max(1, ceil(total / params.size))
     if params.page > pages:
         params = replace(params, page=pages)
-    stmt = with_relations(stmt, view.model, view.list_fields)
+    stmt = with_relations(stmt, view._source, view.list_fields)
     stmt = stmt.offset((params.page - 1) * params.size).limit(params.size)
-    rows = (await session.scalars(stmt)).all()
+    rows = await view_rows(session, view, stmt)
     return ListResult(rows=rows, total=total, params=params)
 
 
 async def fetch_one(
-    session: AsyncSession,
+    session: Database,
     view: ModelView[Any],
     stmt: Select[Any],
     pk: str,
@@ -239,7 +286,9 @@ async def fetch_one(
         clauses = view.pk_clauses(pk)
     except ValueError:
         return None
-    stmt = stmt.where(*clauses).options(
-        *(selectinload(getattr(view.model, name)) for name in relations)
-    )
+    stmt = stmt.where(*clauses)
+    if isinstance(session, AsyncConnection):
+        row = (await session.execute(stmt)).mappings().first()
+        return cast(TableView[Any], view)._from_row(row) if row is not None else None
+    stmt = stmt.options(*(selectinload(getattr(view.model, name)) for name in relations))
     return await session.scalar(stmt)

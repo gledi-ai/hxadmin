@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
+from hxadmin.deps import Database
 from hxadmin.query import count_many
 from hxadmin.users import refresh_user
 
@@ -65,7 +66,7 @@ class DashboardGroup:
 
 
 async def build_dashboard(
-    admin: "HxAdmin", request: Request, session: AsyncSession
+    admin: "HxAdmin", request: Request, session: Database
 ) -> list[DashboardGroup]:
     """One card per visible, accessible view, counted through its `get_query` in one query.
 
@@ -87,7 +88,8 @@ async def build_dashboard(
     except SQLAlchemyError:
         logger.exception("Dashboard: counting rows failed")
         await session.rollback()
-        await refresh_user(request, session)
+        if isinstance(session, AsyncSession):
+            await refresh_user(request, session)
     groups: dict[str | None, list[DashboardCard]] = {None: []}
     for view in views:
         url = admin.url(request, f"/{view.identity}/")

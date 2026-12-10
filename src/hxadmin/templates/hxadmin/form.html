@@ -1,12 +1,12 @@
 {% extends "hxadmin/layout.html" %}
 {% import "hxadmin/_macros.html" as m with context %}
-{% block title %}{{ gettext('New %(model)s', model=view.name|lower) if obj is none else gettext('Edit %(record)s', record=view.display(obj)) }} · {{ admin.title }}{% endblock %}
-{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a> / <a href="{{ admin.url(request, '/' ~ view.identity ~ '/') }}" class="hover:underline">{{ view.name_plural }}</a>{% if obj is not none %} / {% if view.allows_operation(request, 'view') %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="hover:underline">{{ view.display(obj) }}</a>{% else %}{{ view.display(obj) }}{% endif %}{% endif %}{% endblock %}
+{% block title %}{{ gettext('New %(model)s', model=view.name|lower) if obj is none else gettext('Edit %(record)s', record=view._record_label(obj)) }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a> / <a href="{{ admin.url(request, '/' ~ view.identity ~ '/') }}" class="hover:underline">{{ view.name_plural }}</a>{% if obj is not none %} / {% if view.allows_operation(request, 'view') %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="hover:underline">{{ view._record_label(obj) }}</a>{% else %}{{ view._record_label(obj) }}{% endif %}{% endif %}{% endblock %}
 {% block content %}
 <div class="mb-4 max-w-[720px]">
   <h1 class="text-xl font-semibold">{{ gettext('New %(model)s', model=view.name|lower) if obj is none else gettext('Edit %(record)s', record=view.name|lower) }}</h1>
   {% if obj is not none %}
-  <p class="text-sm text-fg-muted">{{ view.display(obj) }} · #{{ view.pk_of(obj) }}</p>
+  <p class="text-sm text-fg-muted">{{ view._record_label(obj) }} · #{{ view.pk_of(obj) }}</p>
   {% endif %}
 </div>
 <div class="hx-form">

@@ -81,7 +81,7 @@
 {%- set url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/delete') -%}
 {%- set payload = {
     "title": gettext("Delete %(record)s?", record=view.name|lower),
-    "message": gettext("Delete %(record)s? This cannot be undone.", record=view.display(obj)),
+    "message": gettext("Delete %(record)s? This cannot be undone.", record=view._record_label(obj)),
     "danger": true,
 } -%}
 {%- set submit = "htmx.ajax('POST', " ~ url|tojson|forceescape ~ ", {swap: 'none'})" -%}

@@ -1,5 +1,5 @@
 import enum
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
@@ -7,6 +7,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    ColumnElement,
     Date,
     DateTime,
     Enum,
@@ -14,12 +15,13 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Table,
     Text,
     Time,
     Uuid,
     inspect,
 )
-from sqlalchemy.orm import Mapper, RelationshipDirection
+from sqlalchemy.orm import RelationshipDirection
 from sqlalchemy.sql.schema import ScalarElementColumnDefault
 from sqlalchemy.types import TypeEngine
 
@@ -252,19 +254,25 @@ def _default_for(column: Column[Any]) -> Any:
     return value
 
 
-def _is_autoincrement(column: Column[Any], mapper: Mapper[Any]) -> bool:
+def _is_autoincrement(column: Column[Any], primary_key: Sequence[ColumnElement[Any]]) -> bool:
     return (
         column.primary_key
         and column.autoincrement in ("auto", True)
         and isinstance(column.type, Integer)
-        and len(mapper.primary_key) == 1
+        and len(primary_key) == 1
     )
 
 
-def _column_field(key: str, column: Column[Any], mapper: Mapper[Any]) -> Field:
+def _column_field(
+    key: str,
+    column: Column[Any],
+    primary_key: Sequence[ColumnElement[Any]],
+    *,
+    autoincrement: bool,
+    readonly: bool = False,
+) -> Field:
     kind = kind_for(column.type)
     nullable = bool(column.nullable)
-    autoincrement = _is_autoincrement(column, mapper)
     required = (
         not nullable
         and column.default is None
@@ -276,20 +284,39 @@ def _column_field(key: str, column: Column[Any], mapper: Mapper[Any]) -> Field:
         key,
         kind,
         nullable=nullable,
-        primary_key=any(c is column for c in mapper.primary_key),
+        primary_key=any(c is column for c in primary_key),
         autoincrement=autoincrement,
         unique=bool(column.unique),
         required=required,
         default=_default_for(column),
         choices=_choices_for(column.type),
+        readonly=readonly,
     )
 
 
-def derive_fields(model: type[Any]) -> dict[str, Field | RelationField]:
+def derive_fields(model: type[Any] | Table) -> dict[str, Field | RelationField]:
+    if isinstance(model, Table):
+        primary_key = tuple(model.primary_key)
+        return {
+            key: _column_field(
+                key,
+                column,
+                primary_key,
+                autoincrement=column is model.autoincrement_column,
+                readonly=column.computed is not None
+                or bool(column.identity and column.identity.always),
+            )
+            for key, column in model.c.items()
+        }
     mapper = inspect(model)
     fields: dict[str, Field | RelationField] = {}
     for key, column in mapper.columns.items():
-        fields[key] = _column_field(key, column, mapper)
+        fields[key] = _column_field(
+            key,
+            column,
+            mapper.primary_key,
+            autoincrement=_is_autoincrement(column, mapper.primary_key),
+        )
     for rel in mapper.relationships:
         many_to_one = rel.direction is RelationshipDirection.MANYTOONE
         local_columns = tuple(rel.local_columns) if many_to_one else ()
