@@ -187,6 +187,13 @@ msgid "Cross-origin request blocked."
 msgstr "Requête interorigine bloquée."
 
 #, python-format
+msgid "Current saved value: %(value)s"
+msgstr "Valeur enregistrée : %(value)s"
+
+msgid "Current saved values"
+msgstr "Valeurs enregistrées"
+
+#, python-format
 msgid "Current: %(value)s"
 msgstr "Valeur actuelle : %(value)s"
 
@@ -522,6 +529,9 @@ msgstr "Enregistrer et en ajouter un autre"
 msgid "Save and add another %(model)s"
 msgstr "Enregistrer et ajouter un autre élément : %(model)s"
 
+msgid "Save reviewed changes"
+msgstr "Enregistrer les modifications vérifiées"
+
 msgid "Save the CSV file as UTF-8 and upload it again."
 msgstr "Enregistrez le fichier CSV en UTF-8 et envoyez-le à nouveau."
 
@@ -635,6 +645,9 @@ msgid "The record changed. Reopen the form to see its current values."
 msgstr ""
 "L’enregistrement a changé. Rouvrez le formulaire pour voir ses valeurs "
 "actuelles."
+
+msgid "The record changed. Review the current values before saving again."
+msgstr "Cet enregistrement a changé. Vérifiez les valeurs actuelles avant de réessayer."
 
 msgid "The record changed. Submit a new request for review."
 msgstr "L’enregistrement a changé. Soumettez une nouvelle demande."

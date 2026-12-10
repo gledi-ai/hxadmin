@@ -160,6 +160,7 @@ class ProjectView(DemoPermissions, ModelView[Project]):
 @admin.register
 class TaskView(DemoPermissions, ModelView[Task]):
     model = Task
+    prevent_stale_writes = True
     form_layout = (
         FormSection("Task", ("title", FormRow(("project", "assignee")))),
         FormSection("Planning", (FormRow(("status", "priority")),)),

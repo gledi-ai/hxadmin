@@ -22,8 +22,23 @@ from starlette.responses import HTMLResponse, Response
 from hxadmin.actions import Action, ActionResult
 from hxadmin.approval_routes import build_approval_router
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
+from hxadmin.concurrency import (
+    BASELINE_INPUT,
+    baseline_matches,
+    concurrent_write,
+    edit_baseline,
+    lock_edit_query,
+)
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
-from hxadmin.fields import ExtraField, Field, FileField, FormControl, FormWidget, RelationField
+from hxadmin.fields import (
+    ExtraField,
+    Field,
+    FileField,
+    FormControl,
+    FormWidget,
+    RelationField,
+    field_widget,
+)
 from hxadmin.filters import relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
@@ -103,6 +118,10 @@ class _PreparedWrite:
 
 def _has_write_policy(view: ModelView[Any]) -> bool:
     return type(view).validate_write is not ModelView.validate_write
+
+
+def _edit_conflict_message() -> str:
+    return _("The record changed. Review the current values before saving again.")
 
 
 def _bind_parent(obj: Any, parent: Any, relationship: RelationshipProperty[Any]) -> None:
@@ -473,8 +492,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         relations: Sequence[str] = (),
         *,
         record_operation: RecordOperation | None = None,
+        lock: bool = False,
     ) -> Any:
-        obj = await fetch_one(session, view, view.get_query(request), pk, relations=relations)
+        stmt = view.get_query(request)
+        if lock:
+            stmt = await lock_edit_query(session, view.model, stmt)
+        obj = await fetch_one(session, view, stmt, pk, relations=relations)
         if obj is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         # Callers gate the operation at the view level before looking up the record.
@@ -483,6 +506,25 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         ):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return obj
+
+    async def _edit_target(
+        request: Request,
+        session: AsyncSession,
+        view: ModelView[Any],
+        pk: str,
+        relations: Sequence[str] = (),
+    ) -> tuple[Any, bool]:
+        try:
+            obj = await _object(
+                request, session, view, pk, relations, record_operation="edit", lock=True
+            )
+        except Exception as exc:
+            if not concurrent_write(exc):
+                raise
+            await _rollback(request, session)
+            obj = await _object(request, session, view, pk, relations, record_operation="edit")
+            return obj, True
+        return obj, False
 
     def _render_form(
         request: Request,
@@ -496,6 +538,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         related_create: _RelatedCreate | None = None,
         inlines: Sequence[InlineGroup] = (),
         status_code: int = status.HTTP_200_OK,
+        baseline: str | None = None,
+        current_values: Sequence[tuple[str, Any]] = (),
     ) -> HTMLResponse:
         list_url = admin.url(request, f"/{view.identity}/")
         pk = None if created else view.pk_of(obj)
@@ -522,6 +566,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "values": values,
                 "file_record_pk": pk,
                 "errors": errors,
+                "baseline_input": BASELINE_INPUT,
+                "edit_baseline": baseline,
+                "edit_conflict": status_code == status.HTTP_409_CONFLICT,
+                "current_values": current_values,
                 "action_url": action_url,
                 "cancel_url": cancel_url,
                 "created": created,
@@ -723,6 +771,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         *,
         created: bool,
         related_create: _RelatedCreate | None,
+        conflict: bool = False,
     ) -> Response:
         inlines = []
         if related_create is None:
@@ -734,10 +783,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         changes = parse_inlines(admin, inlines, form) if view.form_inlines else []
         raw = parse_form(fields, form, created=created)
         values, errors = validate(schema, raw)
+        baseline = None
+        record_key = None
+        if not created and view.prevent_stale_writes:
+            record_key = view.pk_of(obj)
+            baseline = await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+            conflict = conflict or not baseline_matches(form, baseline)
         inline_errors = any(change.row.errors for change in changes)
         before: Snapshot = {}
         actor_id = None
-        if not errors and not inline_errors:
+        if not conflict and not errors and not inline_errors:
             if audit is not None and view.audit_fields:
                 actor_id = await session.run_sync(
                     lambda _: audit.actor_id(request.state.hxadmin_user)
@@ -792,14 +847,22 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             obj, related_create.parent, related_create.relationship
                         )
                     )
+                operation = (
+                    "an inline save" if changes else "a file save" if files.pending else "an edit"
+                )
+                transaction = session.get_transaction()
                 with (
-                    guard_commit(session, operation="an inline save" if changes else "a file save")
-                    if changes or files.pending
+                    guard_commit(session, operation=operation)
+                    if changes or files.pending or baseline is not None
                     else nullcontext()
                 ):
                     await _run_save_hooks(
                         request, session, view, obj, fields, values, created=created
                     )
+                    if baseline is not None and session.get_transaction() is not transaction:
+                        raise RuntimeError(
+                            "Leave transaction control for a protected edit to hxadmin"
+                        )
                     await session.flush()
                     for change in changes:
                         current_change = change
@@ -847,9 +910,20 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     errors = _save_errors(exc, fields)
                 else:
                     current_change.row.errors = _save_errors(exc, current_change.row.fields)
-            except Exception:
+            except Exception as exc:
                 await _rollback(request, session)
-                raise
+                if record_key is None or not concurrent_write(exc):
+                    raise
+                obj = await _object(
+                    request,
+                    session,
+                    view,
+                    record_key,
+                    form_relations(fields),
+                    record_operation="edit",
+                )
+                baseline = await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+                conflict = True
             else:
                 done = Toast(
                     _("%(model)s “%(label)s” created.", model=view.name, label=label)
@@ -884,6 +958,30 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 if isinstance(field, FileField):
                     removal = f"_hx_remove.{field.name}"
                     row.values[removal] = form.get(f"{row.marker}.{removal}") == "on"
+        current_values: list[tuple[str, Any]] = []
+        if conflict:
+            errors = FormErrors(errors.fields, form=_edit_conflict_message())
+            display_fields = [
+                f
+                for f in fields
+                if isinstance(f, FileField)
+                or (isinstance(f, RelationField) and f.fk_columns)
+                or (
+                    isinstance(f, Field)
+                    and not f.readonly
+                    and field_widget(f) not in ("password", "custom")
+                )
+            ]
+            current = await session.run_sync(
+                lambda _: initial_values(admin, view, obj, display_fields)
+            )
+            for field in display_fields:
+                value = current[field.name]
+                if isinstance(field, RelationField):
+                    value = ", ".join(label for _, label in value) or None
+                elif isinstance(field, FileField) and value:
+                    value = file_name(value)
+                current_values.append((field.label, value))
         return _render_form(
             request,
             view,
@@ -894,7 +992,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             created=created,
             related_create=related_create,
             inlines=inlines,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=status.HTTP_409_CONFLICT
+            if conflict
+            else status.HTTP_422_UNPROCESSABLE_CONTENT,
+            baseline=baseline,
+            current_values=current_values,
         )
 
     @router.get("/{identity}/new", name="create", response_class=HTMLResponse)
@@ -1435,8 +1537,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         )
         values = initial_values(admin, view, obj, fields)
         inlines = await load_inlines(admin, request, session, view, obj)
+        baseline = (
+            await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+            if view.prevent_stale_writes
+            else None
+        )
         return _render_form(
-            request, view, obj, fields, values, FormErrors(), created=False, inlines=inlines
+            request,
+            view,
+            obj,
+            fields,
+            values,
+            FormErrors(),
+            created=False,
+            inlines=inlines,
+            baseline=baseline,
         )
 
     @router.get("/{identity}/{pk}/_file/{name}", name="download_file")
@@ -1485,6 +1600,23 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if not view.allows_operation(request, "edit"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         fields = view.edit_fields
+        if view.prevent_stale_writes:
+            async with read_model_form(request) as form:
+                obj, conflict = await _edit_target(
+                    request, session, view, pk, form_relations(fields)
+                )
+                return await _save_form(
+                    request,
+                    session,
+                    view,
+                    obj,
+                    fields,
+                    view.edit_schema,
+                    form,
+                    created=False,
+                    related_create=None,
+                    conflict=conflict,
+                )
         obj = await _object(
             request, session, view, pk, form_relations(fields), record_operation="edit"
         )
@@ -1505,8 +1637,22 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         field, schema = view.list_edit_fields[name]
         fields = (field,)
-        obj = await _object(request, session, view, pk, record_operation="edit")
+        form = FormData()
+        conflict = False
+        if request.method == "POST" and view.prevent_stale_writes:
+            async with request.form() as form:
+                obj, conflict = await _edit_target(request, session, view, pk)
+        else:
+            obj = await _object(request, session, view, pk, record_operation="edit")
+            if request.method == "POST":
+                async with request.form() as payload:
+                    form = payload
         pk = view.pk_of(obj)
+        baseline = (
+            await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+            if view.prevent_stale_writes
+            else None
+        )
         query = str(request.query_params)
         suffix = f"?{query}" if query else ""
         list_url = admin.url(request, f"/{view.identity}/") + suffix
@@ -1517,15 +1663,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             value = await session.run_sync(lambda _: initial_values(admin, view, obj, fields)[name])
             errors = FormErrors()
         else:
-            async with request.form() as form:
-                submitted = form.getlist("value")
+            submitted = form.getlist("value")
+            if baseline is not None:
+                conflict = conflict or not baseline_matches(form, baseline)
             if len(submitted) == 1 and isinstance(submitted[0], str):
                 value = submitted[0]
                 raw = {name: None if value == "" and field.nullable else value}
                 values, errors = validate(schema, raw)
             else:
                 value, values, errors = "", {}, FormErrors({name: _("This field is required.")})
-            if not errors:
+            if not conflict and not errors:
                 before: Snapshot = {}
                 actor_id = None
                 try:
@@ -1539,10 +1686,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                         prepared.assignments.apply(obj)
                     else:
                         await apply(admin, request, session, view, obj, values, fields)
+                    transaction = session.get_transaction()
                     with guard_commit(session, operation="a list edit"):
                         await _run_save_hooks(
                             request, session, view, obj, fields, values, created=False
                         )
+                        if baseline is not None and session.get_transaction() is not transaction:
+                            raise RuntimeError(
+                                "Leave transaction control for a protected edit to hxadmin"
+                            )
                         await session.flush()
                     await _audit_save(session, view, obj, pk, actor_id, before, created=False)
                     label = await session.run_sync(lambda _: view.display(obj))
@@ -1551,9 +1703,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 except (IntegrityError, DataError, FormError) as exc:
                     await _rollback(request, session)
                     errors = _save_errors(exc, fields)
-                except Exception:
+                except Exception as exc:
                     await _rollback(request, session)
-                    raise
+                    if baseline is None or not concurrent_write(exc):
+                        raise
+                    obj = await _object(request, session, view, pk, record_operation="edit")
+                    baseline = await session.run_sync(lambda _: edit_baseline(view, obj, fields))
+                    conflict = True
                 else:
                     done = Toast(_("%(model)s “%(label)s” saved.", model=view.name, label=label))
                     if not _is_htmx(request):
@@ -1571,17 +1727,33 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     )
                     return response
 
+        current_value = None
+        if conflict:
+            errors = FormErrors(errors.fields, form=_edit_conflict_message())
+            current_value = await session.run_sync(
+                lambda _: initial_values(admin, view, obj, fields)[name]
+            )
         return admin.render(
             request,
             "hxadmin/list/_edit_field.html",
             {
                 "field": field,
                 "value": value,
-                "error": errors.fields.get(name) or errors.form,
+                "error": errors.form or errors.fields.get(name),
                 "action_url": action_url,
                 "list_url": list_url,
+                "baseline_input": BASELINE_INPUT,
+                "edit_baseline": baseline,
+                "current_value": current_value,
+                "conflict": conflict,
             },
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if errors else status.HTTP_200_OK,
+            status_code=(
+                status.HTTP_409_CONFLICT
+                if conflict
+                else status.HTTP_422_UNPROCESSABLE_CONTENT
+                if errors
+                else status.HTTP_200_OK
+            ),
         )
 
     @router.post("/{identity}/{pk}/delete", name="delete")

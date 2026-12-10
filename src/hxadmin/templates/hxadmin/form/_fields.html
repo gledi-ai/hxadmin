@@ -5,8 +5,19 @@
 <p class="mb-4 text-sm text-fg-muted">{{ gettext('Some fields require approval.') }} <a class="text-accent hover:underline" href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ file_record_pk ~ '/_request-change') }}">{{ gettext('Request a change') }}</a></p>
 {% endif %}
 <form data-model-form method="post" action="{{ action_url }}" hx-post="{{ action_url }}" hx-target="closest {{ '.hx-list' if inline_related_url else '.hx-form' }}"{% if has_uploads %} enctype="multipart/form-data" hx-encoding="multipart/form-data"{% endif %}>
+  {% if edit_baseline %}<input type="hidden" name="{{ baseline_input }}" value="{{ edit_baseline }}">{% endif %}
   <div class="max-w-[720px]">
     {% if errors.form %}{{ m.alert(errors.form, 'danger', class='mb-4') }}{% endif %}
+    {% if current_values %}
+    <div class="mb-4 rounded-lg border border-border bg-surface p-4">
+      <h2 class="text-sm font-semibold">{{ gettext('Current saved values') }}</h2>
+      <dl class="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+        {% for label, value in current_values %}
+        <dt class="text-fg-muted">{{ label }}</dt><dd class="break-all">{{ value|hx_display_value if value is not none else '—' }}</dd>
+        {% endfor %}
+      </dl>
+    </div>
+    {% endif %}
     {% set form_layout = view._render_form_layout(fields, inline_groups, errors, created=created) %}
     {% if form_layout is not none %}
     {% set layout_id = 'form-layout-' ~ action_url|urlencode %}
@@ -26,8 +37,8 @@
     <div class="flex max-w-[720px] items-center gap-2">
       {{ m.button(gettext('Cancel'), 'ghost', href=cancel_url, attrs={'hx-get': inline_related_url, 'hx-target': 'closest .hx-list'} if inline_related_url else {}) }}
       <div class="ml-auto flex items-center gap-2">
-        {% if not related_create and (created or not inline_groups) and view.allows_operation(request, 'create') %}{{ m.button(gettext('Save and add another %(model)s', model=view.name|lower) if inline_groups else gettext('Save and add another'), 'secondary', type='submit', name='_then', value='another') }}{% endif %}
-        {{ m.button(gettext('Save %(model)s', model=view.name|lower) if inline_groups else gettext('Save'), 'primary', type='submit') }}
+        {% if not edit_conflict and not related_create and (created or not inline_groups) and view.allows_operation(request, 'create') %}{{ m.button(gettext('Save and add another %(model)s', model=view.name|lower) if inline_groups else gettext('Save and add another'), 'secondary', type='submit', name='_then', value='another') }}{% endif %}
+        {{ m.button(gettext('Save reviewed changes') if edit_conflict else gettext('Save %(model)s', model=view.name|lower) if inline_groups else gettext('Save'), 'primary', type='submit') }}
       </div>
     </div>
   </div>

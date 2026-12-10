@@ -63,7 +63,8 @@
     document.addEventListener("htmx:before:swap", function (event) {
       const ctx = event.detail.ctx;
       const form = ctx.sourceElement?.closest("[data-model-form]");
-      if (ctx.response?.status !== 422 || !form?.querySelector("[data-form-layout]")) return;
+      if (!form || (ctx.response?.status !== 409 &&
+          (ctx.response?.status !== 422 || !form.querySelector("[data-form-layout]")))) return;
       // A validation response replaces the file inputs along with the rest of the form.
       const files = new Map();
       for (const input of form.querySelectorAll('input[type="file"]:not(:disabled)')) {

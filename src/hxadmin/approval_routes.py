@@ -2,7 +2,6 @@ import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from math import isfinite
-from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlencode
 
@@ -17,6 +16,7 @@ from starlette.responses import HTMLResponse, Response
 
 from hxadmin.approvals import APPROVAL_PAGE_SIZE, ApprovalDecision, ChangeRequests
 from hxadmin.audit import AuditLog, encode_values, guard_commit, snapshot
+from hxadmin.concurrency import concurrent_write
 from hxadmin.fields import Field
 from hxadmin.forms import (
     FormError,
@@ -67,17 +67,6 @@ def _policy_error(exc: FormError, fields: Sequence[Field]) -> FormErrors:
     if exc.field is not None and any(field.name == exc.field for field in fields):
         return FormErrors({exc.field: exc.message})
     return FormErrors(form=exc.message)
-
-
-def _concurrent_write(exc: Exception) -> bool:
-    if not isinstance(exc, DBAPIError):
-        return False
-    orig = exc.orig
-    sqlite_code = getattr(orig, "sqlite_errorcode", 0) & 0xFF
-    return sqlite_code in {SQLITE_BUSY, SQLITE_LOCKED} or getattr(orig, "sqlstate", None) in {
-        "40001",
-        "40P01",
-    }
 
 
 def _write_conflict() -> HTTPException:
@@ -187,7 +176,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                         except DBAPIError as exc:
                             await session.rollback()
                             await refresh_user(request, session)
-                            if _concurrent_write(exc):
+                            if concurrent_write(exc):
                                 raise _write_conflict() from None
                             raise
                         path = review_path.format(identity=identity, request_id=request_id)
@@ -330,7 +319,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
         except Exception as exc:
             await session.rollback()
             await refresh_user(request, session)
-            if _concurrent_write(exc):
+            if concurrent_write(exc):
                 raise _write_conflict() from None
             raise
         if stale:

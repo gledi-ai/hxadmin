@@ -315,3 +315,23 @@ The due-date check only runs when the date changed, so a task whose due date has
 The session is rolled back and the form re-renders with the message under `field`, or at the top of the form when `field` is omitted or not on the form. Integrity errors (such as a duplicate unique value) and values the database rejects also roll back and show a generic form-level error; the database's own message, which can name constraints and values, goes to the `hxadmin` logger instead. Any other exception rolls back and propagates: htmx requests get a "Something went wrong." toast, page loads the error page.
 
 Delete lives in the detail page's `⋯` menu and in each list row's menu, and asks first in the shared confirm dialog. Deleting runs `on_delete(request, session, obj)` first; a row that other rows still reference is kept, and an error toast says "other records still refer to it" (the route answers 409).
+
+### Stale edits
+
+Set `prevent_stale_writes = True` on a view to protect its edit form and list-cell editors from overwriting changes made after the editor opened.
+
+```python
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    prevent_stale_writes = True
+    list_editable = ("status",)
+```
+
+When a saved value has changed, hxadmin returns 409 and keeps the submitted draft alongside the current saved values. Review the draft and choose **Save reviewed changes** when ready. hxadmin checks for changes again before saving the row and writing the audit entry. Missing or outdated baselines also prompt a review, so refresh any edit forms opened before enabling this setting.
+
+The check covers the editable scalar values, local foreign keys, and file references on the edited row. A list-cell editor checks its own value. If your mapper uses `version_id_col`, hxadmin includes it in both editors' checks and keeps it out of generated input fields. Table-first and imperatively mapped models use the same checks, and a schema change is optional. Child rows edited inline, relationship collections, CSV updates, deletes, and custom actions have their own write paths.
+
+Use a transactional PostgreSQL or SQLite (`aiosqlite`) session. PostgreSQL needs a row-lockable view query. SQLite uses a database write transaction or detects conflicts when an existing read transaction tries to write. Leave transaction control to hxadmin in save hooks. If you replace the edit templates, include the hidden input using the `baseline_input` and `edit_baseline` template variables when a baseline is present.
+
+To try it, open the same task in two tabs in the ORM demo. Save a title change in one tab, then submit a different edit from the other tab. The table-first demo enables the same protection for stock moves.

@@ -116,6 +116,7 @@ class ProductView(ModelView[Product]):
 @admin.register
 class StockMoveView(ModelView[StockMove]):
     model = StockMove
+    prevent_stale_writes = True
     audit_fields = ("product_id", "warehouse_id", "kind", "quantity", "moved_on")
     name = "Stock move"
     category = "Inventory"

@@ -72,6 +72,7 @@ class ModelView[T]:
     edit_form_layout: ClassVar[FormLayout | None] = None
     can_create: ClassVar[bool] = True
     can_edit: ClassVar[bool] = True
+    prevent_stale_writes: ClassVar[bool] = False
     can_delete: ClassVar[bool] = True
     list_filters: ClassVar[tuple[str, ...]] = ()
     export_formats: ClassVar[tuple[ExportFormat, ...]] = ()
@@ -353,6 +354,10 @@ class ModelView[T]:
             relations = [f for f in self.fields.values() if isinstance(f, RelationField)]
             resolved = [*columns, *relations]
         excluded = {*self.form_exclude, *self.form_inlines}
+        if self.prevent_stale_writes:
+            mapper = inspect(self.model)
+            if mapper.version_id_col is not None:
+                excluded.add(mapper.get_property_by_column(mapper.version_id_col).key)
         return tuple(f for f in resolved if f.name not in excluded)
 
     def _resolve_import_fields(

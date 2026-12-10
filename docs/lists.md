@@ -57,6 +57,8 @@ Use writable short text, boolean, enum, or numeric columns that appear in both t
 
 Inline editing uses the view's [edit permission and row scope](views.md#permissions-per-operation). It runs `on_save_form` with an empty `extra` mapping, then `on_save` with `created=False`. Changes to configured [audit fields](audit.md) are recorded with the save. Try editing **Status** or **Priority** in the ORM demo's **Tasks** list.
 
+Enable [stale-edit protection](forms.md#stale-edits) to keep a cell draft and show the current value when another write intervenes.
+
 ## Filters
 
 ```python
