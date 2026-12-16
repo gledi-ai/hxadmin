@@ -29,6 +29,7 @@ so uv doesn't switch the environment back to the version in `.python-version`.
 
 - Write a failing test first, then the fix. Tests go through the public interface: HTTP requests against a seeded app (see `tests/conftest.py`), or a module's public functions.
 - `make check` runs ruff, the format check, pyrefly and the tests. `make ci` runs what CI runs, across every supported Python and against the lowest supported dependency versions.
+- Parallel tests default to physical cores locally (`-n auto`) and logical CPUs in GitHub Actions (`-n logical`).
 - Template or class changes may need `make css` to rebuild `src/hxadmin/static/hxadmin.css`; commit the result.
 - Update `docs/` when behaviour changes. `make docs` builds them strictly.
 - Vendored frontend libraries are pinned in `vendor.json`. Update them with `make vendor/update <package>`, never by hand.

@@ -19,8 +19,9 @@ PYTHON_VERSIONS = nox.project.python_versions(PYPROJECT)
 
 
 def pytest_args(session: nox.Session) -> list[str]:
-    """The session's posargs, or the whole suite across all CPUs when none are given."""
-    return session.posargs or ["-n", "auto"]
+    """Use physical cores locally and logical CPUs in CI by default."""
+    workers = "logical" if os.environ.get("CI") == "true" else "auto"
+    return session.posargs or ["-n", workers]
 
 
 def sync(session: nox.Session, *groups: str) -> None:
