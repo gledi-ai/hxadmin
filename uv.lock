@@ -355,6 +355,9 @@ dependencies = [
 images = [
     { name = "pillow" },
 ]
+sessions = [
+    { name = "itsdangerous" },
+]
 xlsx = [
     { name = "xlsxwriter" },
 ]
@@ -362,14 +365,14 @@ xlsx = [
 [package.dev-dependencies]
 demo = [
     { name = "aiosqlite" },
-    { name = "itsdangerous" },
+    { name = "hxadmin", extra = ["sessions", "xlsx"] },
     { name = "uvicorn" },
 ]
 dev = [
     { name = "aiosqlite" },
     { name = "httpx2" },
+    { name = "hxadmin", extra = ["sessions", "xlsx"] },
     { name = "ipython" },
-    { name = "itsdangerous" },
     { name = "pillow" },
     { name = "pyrefly" },
     { name = "pytest" },
@@ -392,6 +395,7 @@ lint = [
 test = [
     { name = "aiosqlite" },
     { name = "httpx2" },
+    { name = "hxadmin", extra = ["sessions"] },
     { name = "pillow" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -405,6 +409,7 @@ requires-dist = [
     { name = "anyio", specifier = ">=4.10.0,<5.0.0" },
     { name = "babel", specifier = ">=2.17.0,<3.0.0" },
     { name = "fastapi", specifier = ">=0.139.0,<1.0.0" },
+    { name = "itsdangerous", marker = "extra == 'sessions'", specifier = ">=2.2.0,<3.0.0" },
     { name = "jinja2", specifier = ">=3.1.6,<4.0.0" },
     { name = "markupsafe", specifier = ">=3.0.0,<4.0.0" },
     { name = "pillow", marker = "extra == 'images'", specifier = ">=13.0.0,<14.0.0" },
@@ -415,19 +420,20 @@ requires-dist = [
     { name = "starlette", specifier = ">=1.2.0,<2.0.0" },
     { name = "xlsxwriter", marker = "extra == 'xlsx'", specifier = ">=3.1.9,<4.0.0" },
 ]
-provides-extras = ["images", "xlsx"]
+provides-extras = ["images", "sessions", "xlsx"]
 
 [package.metadata.requires-dev]
 demo = [
     { name = "aiosqlite", specifier = ">=0.22.0,<1.0.0" },
-    { name = "itsdangerous", specifier = ">=2.2.0,<3.0.0" },
+    { name = "hxadmin", extras = ["sessions", "xlsx"] },
     { name = "uvicorn", specifier = ">=0.54.0,<1.0.0" },
 ]
 dev = [
     { name = "aiosqlite", specifier = ">=0.22.0,<1.0.0" },
     { name = "httpx2", specifier = ">=2.12.0,<3.0.0" },
+    { name = "hxadmin", extras = ["sessions"] },
+    { name = "hxadmin", extras = ["sessions", "xlsx"] },
     { name = "ipython", specifier = ">=9.17.0,<10.0.0" },
-    { name = "itsdangerous", specifier = ">=2.2.0,<3.0.0" },
     { name = "pillow", specifier = ">=13.0.0,<14.0.0" },
     { name = "pyrefly", specifier = "~=1.5.0" },
     { name = "pytest", specifier = ">=9.1.0,<10.0.0" },
@@ -448,6 +454,7 @@ lint = [
 test = [
     { name = "aiosqlite", specifier = ">=0.22.0,<1.0.0" },
     { name = "httpx2", specifier = ">=2.12.0,<3.0.0" },
+    { name = "hxadmin", extras = ["sessions"] },
     { name = "pillow", specifier = ">=13.0.0,<14.0.0" },
     { name = "pytest", specifier = ">=9.1.0,<10.0.0" },
     { name = "pytest-cov", specifier = ">=7.1.0,<8.0.0" },

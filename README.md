@@ -7,8 +7,9 @@ List, detail, create, edit and delete from class attributes, with search, sort, 
 ## Install
 
 ```bash
-pip install hxadmin            # CSV export included
-pip install 'hxadmin[xlsx]'    # adds Excel export
+pip install hxadmin              # CSV export included
+pip install 'hxadmin[xlsx]'      # adds Excel export
+pip install 'hxadmin[sessions]'  # adds the dependency for Starlette's signed sessions
 ```
 
 ## Quickstart

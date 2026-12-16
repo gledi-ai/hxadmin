@@ -46,6 +46,7 @@ Changelog = "https://github.com/gledi-ai/hxadmin/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 images = ["Pillow>=13.0.0,<14.0.0"]
+sessions = ["itsdangerous>=2.2.0,<3.0.0"]
 xlsx = ["XlsxWriter>=3.1.9,<4.0.0"]
 
 [dependency-groups]
@@ -53,6 +54,7 @@ lint = ["pyrefly~=1.5.0", "ruff~=0.17.0", "zizmor>=1.30.0,<2.0.0"]
 test = [
   "aiosqlite>=0.22.0,<1.0.0",
   "httpx2>=2.12.0,<3.0.0",
+  "hxadmin[sessions]",
   "pytest>=9.1.0,<10.0.0",
   "pytest-cov>=7.1.0,<8.0.0",
   "pytest-sugar>=1.1.0,<2.0.0",
@@ -60,7 +62,11 @@ test = [
   "pillow>=13.0.0,<14.0.0",
   "xlsxwriter>=3.1.9,<4.0.0",
 ]
-demo = ["aiosqlite>=0.22.0,<1.0.0", "itsdangerous>=2.2.0,<3.0.0", "uvicorn>=0.54.0,<1.0.0"]
+demo = [
+  "aiosqlite>=0.22.0,<1.0.0",
+  "hxadmin[sessions,xlsx]",
+  "uvicorn>=0.54.0,<1.0.0",
+]
 docs = ["zensical>=0.1.0,<1.0.0"]
 dev = [
   { include-group = "lint" },

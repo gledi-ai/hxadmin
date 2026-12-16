@@ -106,7 +106,7 @@ Notes on this example:
 
 ### Example: your app's own login
 
-When your application already signs users in with a cookie session, `auth` reads that session and hxadmin sends signed-out visitors to your login page. With Starlette's `SessionMiddleware` (it needs `itsdangerous`):
+When your application already signs users in with a cookie session, `auth` reads that session and hxadmin sends signed-out visitors to your login page. Install `hxadmin[sessions]` to include `itsdangerous`, which Starlette's `SessionMiddleware` uses to sign session cookies.
 
 ```python
 import os

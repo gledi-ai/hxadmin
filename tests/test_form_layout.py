@@ -27,7 +27,6 @@ HX = {"HX-Request": "true"}
 
 
 def test_orm_demo_renders_project_and_task_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("itsdangerous")
     pytest.importorskip("demos.orm")
     from demos.orm import app as demo
     from demos.orm import db
