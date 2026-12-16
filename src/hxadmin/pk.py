@@ -66,10 +66,7 @@ def _table_key_value(type_: TypeEngine[Any], raw: str) -> Any:
             value = b64decode(encoded + "=" * (-len(encoded) % 4), b"-_", validate=True).decode()
         except ValueError:
             raise ValueError(raw) from None
-    try:
-        python_type = type_.python_type
-    except NotImplementedError:
-        return value
+    python_type = _key_type(type_)
     if python_type in (date, datetime, time):
         return python_type.fromisoformat(value)
     if python_type is bytes:
@@ -84,7 +81,7 @@ def _table_key_value(type_: TypeEngine[Any], raw: str) -> Any:
         except KeyError:
             raise ValueError(raw) from None
     try:
-        converted = _coerce(type_, value)
+        converted = _coerce(python_type, value)
     except InvalidOperation:
         raise ValueError(raw) from None
     if isinstance(converted, float) and not isfinite(converted):
@@ -104,7 +101,7 @@ def pk_clauses_for(model: type[Any] | Table, pk: str) -> list[ColumnElement[bool
             for (_, column), value in zip(keys, raw, strict=True)
         ]
     return [
-        getattr(model, key) == wide_literal(column.type, _coerce(column.type, value))
+        getattr(model, key) == wide_literal(column.type, _coerce(_key_type(column.type), value))
         for (key, column), value in zip(keys, raw, strict=True)
     ]
 
@@ -133,11 +130,16 @@ def wide_literal(type_: TypeEngine[Any], value: Any) -> Any:
     return value
 
 
-def _coerce(type_: TypeEngine[Any], value: str) -> Any:
+def _key_type(type_: TypeEngine[Any]) -> type[Any]:
+    # SQLAlchemy 2.1 uses object for a type with no declared Python type.
     try:
         python_type = type_.python_type
     except NotImplementedError:
-        return value
+        return str
+    return str if python_type is object else python_type
+
+
+def _coerce(python_type: type[Any], value: str) -> Any:
     try:
         converted = python_type(value)
     except (TypeError, ValueError):

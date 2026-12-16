@@ -55,6 +55,8 @@ form configuration use SQLAlchemy column keys. The default mapper creates an obj
 with those keys as attributes. A custom mapper can return an immutable domain object
 and use its own field names. Hxadmin keeps the original SQL values for record identity,
 forms, audit history and stale-write checks.
+For a custom primary-key type without a declared Python type, hxadmin passes the decoded
+string from the record URL to the column's bind processor.
 
 Override `get_query(request)` to scope access. Select the table's columns and return
 one row per record. You can pass additional values to `map_row` by selecting uniquely

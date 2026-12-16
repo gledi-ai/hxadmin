@@ -4,7 +4,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
+from decimal import Decimal
 from pathlib import Path
 from sqlite3 import connect
 from threading import Barrier
@@ -13,7 +14,25 @@ from typing import Any
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import URL, Column, Date, Integer, MetaData, Select, String, Table, select
+from sqlalchemy import (
+    URL,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Enum,
+    Float,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Numeric,
+    Select,
+    String,
+    Table,
+    Time,
+    TypeDecorator,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from starlette.requests import Request
 
@@ -30,6 +49,7 @@ from hxadmin import (
     define_approval_table,
     define_audit_table,
 )
+from tests.conftest import AppFactory, PostStatus, allow_all
 
 
 @dataclass(frozen=True)
@@ -443,3 +463,86 @@ def test_core_composite_key_round_trips_through_record_routes(
     assert "Produce" in client.get(detail).text
     assert client.post(f"{detail}/delete").status_code == 303
     assert client.get(detail).status_code == 404
+
+
+def test_core_record_links_decode_typed_keys_and_reject_malformed_components(
+    factory: AppFactory,
+) -> None:
+    class DomainCode(TypeDecorator[str]):
+        impl = String(30)
+        cache_ok = True
+
+    class LegacyCode(DomainCode):
+        cache_ok = True
+
+        @property
+        def python_type(self) -> type[str]:
+            raise NotImplementedError
+
+    keys = Table(
+        "typed_keys",
+        MetaData(),
+        Column("kind", Enum(PostStatus), primary_key=True),
+        Column("binary_id", LargeBinary(), primary_key=True),
+        Column("active", Boolean(), primary_key=True),
+        Column("decimal_id", Numeric(5, 2), primary_key=True),
+        Column("float_id", Float(), primary_key=True),
+        Column("recorded_at", DateTime(), primary_key=True),
+        Column("starts_at", Time(), primary_key=True),
+        Column("reference", DomainCode(), primary_key=True),
+        Column("legacy_reference", LegacyCode(), primary_key=True),
+        Column("title", String(30), nullable=False),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        async with factory.engine.begin() as connection:
+            await connection.run_sync(keys.metadata.create_all)
+            await connection.execute(
+                keys.insert().values(
+                    kind=PostStatus.published,
+                    binary_id=b"\x00\xff",
+                    active=False,
+                    decimal_id=Decimal("1.25"),
+                    float_id=2.5,
+                    recorded_at=datetime.fromisoformat("2026-12-16T14:30:00"),
+                    starts_at=time(9, 15),
+                    reference="new",
+                    legacy_reference="legacy",
+                    title="Typed record",
+                )
+            )
+        yield
+        await factory.engine.dispose()
+
+    async def connection() -> AsyncIterator[AsyncConnection]:
+        async with factory.engine.connect() as conn:
+            yield conn
+
+    app = FastAPI(lifespan=lifespan)
+    admin = HxAdmin(app, connection=connection, auth=allow_all)
+
+    @admin.register
+    class Keys(TableView):
+        table = keys
+        list_columns = ("title",)
+        export_formats = ("csv",)
+
+    with TestClient(app) as client:
+        listing = client.get("/admin/typed_keys/")
+        detail = re.search(
+            r'href="(/admin/typed_keys/[^"]+)"[^>]*>\s*Typed record</a>', listing.text
+        )
+        assert detail is not None
+        path = detail[1]
+        parts = path.rsplit("/", 1)[1].split(";")
+        assert parts[:5] == ["published", "00ff", "False", "1.25", "2.5"]
+        assert parts[-2:] == ["~bmV3", "legacy"]
+        assert "Typed record" in client.get(path).text
+        for index, invalid in enumerate(
+            ("UNKNOWN", "bad-hex", "truthy", "bad-decimal", "inf", "tomorrow", "25:00", "~!")
+        ):
+            malformed = ";".join([*parts[:index], invalid, *parts[index + 1 :]])
+            assert client.get(f"/admin/typed_keys/{malformed}").status_code == 404
+        export = client.get("/admin/typed_keys/_export/csv", params={"pks": ";".join(parts)})
+        assert export.content.decode("utf-8-sig") == "Title\r\nTyped record\r\n"
