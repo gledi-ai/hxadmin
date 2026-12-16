@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0] - 2026-12-16
+
+### Features
+
+- Add opt-in CSV import
+- Edit related records inline
+- Support form-only fields
+- Add file and image uploads to model forms
+- Add bulk CSV updates
+- Add English and French admin localization
+- Demonstrate a French preference in the ORM demo
+- Add declarative form layouts
+- Add inline editing to admin lists
+- Search and sort lists by related fields
+- Add per-record edit and delete permissions
+- Support reusable custom form widgets
+- Add record action and write authorization
+- Add two-person approval for record edits
+- Prevent stale writes in record and list editors
+- Support native SQLAlchemy Core table views
+- Add named and personal admin list views
+- Run bulk actions across all matching rows
+- Autocomplete related records in list filters
+
+### Bug fixes
+
+- Resolve record links for custom primary-key types
+
 ## [0.3.4] - 2026-11-24
 
 ### Features
