@@ -256,6 +256,70 @@
         };
       });
       var pickerLocales = {{ hx_date_picker_locales()|tojson }};
+      Alpine.data("relationFilter", function (url, selected) {
+        let pending;
+        let debounce;
+        return {
+          selected,
+          query: "",
+          options: [],
+          nextOffset: null,
+          loading: false,
+          loaded: false,
+          failed: false,
+          get visibleOptions() {
+            const seen = new Set(this.options.map(([pk]) => pk));
+            return [...this.selected.filter(([pk]) => !seen.has(pk)), ...this.options];
+          },
+          isSelected(pk) {
+            return this.selected.some(([key]) => key === pk);
+          },
+          pick(option, checked) {
+            const [pk] = option;
+            this.selected = this.selected.filter(([key]) => key !== pk);
+            if (checked) this.selected.push(option);
+          },
+          search(query) {
+            clearTimeout(debounce);
+            pending?.abort();
+            this.query = query;
+            this.options = [];
+            this.nextOffset = null;
+            this.failed = false;
+            this.loading = true;
+            debounce = setTimeout(() => this.load(), 300);
+          },
+          async load(offset = 0) {
+            pending?.abort();
+            const controller = new AbortController();
+            pending = controller;
+            this.loading = true;
+            this.failed = false;
+            const params = new URLSearchParams({ q: this.query, offset });
+            try {
+              const response = await fetch(`${url}?${params}`, { signal: controller.signal });
+              if (!response.ok) throw new Error();
+              const data = await response.json();
+              if (controller.signal.aborted) return;
+              const seen = new Set(this.options.map(([pk]) => pk));
+              this.options = offset ? [...this.options, ...data.options.filter(([pk]) => !seen.has(pk))] : data.options;
+              this.nextOffset = data.next_offset;
+              this.loaded = true;
+            } catch {
+              if (!controller.signal.aborted) this.failed = true;
+            } finally {
+              if (!controller.signal.aborted) {
+                pending = undefined;
+                this.loading = false;
+              }
+            }
+          },
+          destroy() {
+            clearTimeout(debounce);
+            pending?.abort();
+          },
+        };
+      });
       Alpine.data("dateInput", function (kind, initial, format, locale) {
         var dates = window.hxadminDates;
         function parse(iso) { return dates.parseIso(kind, iso); }

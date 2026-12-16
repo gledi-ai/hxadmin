@@ -18,15 +18,16 @@ from sqlalchemy import (
     select,
     true,
 )
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import aliased, selectinload
+from sqlalchemy.sql.elements import KeyedColumnElement
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 
 from hxadmin.deps import Database
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
-from hxadmin.pk import _pk_keys, fetch_by_pks, table_pk_string
+from hxadmin.pk import _pk_keys, fetch_by_pks, pk_string_for, table_pk_string
 from hxadmin.tables import TableView
 from hxadmin.views import ModelView, SortDir
 
@@ -257,20 +258,24 @@ async def view_rows_by_key(
     return [by_key[key] for key in keys if key in by_key]
 
 
+def _distinct_keys(source: type[Any] | Table, stmt: Select[Any]) -> Select[Any]:
+    scoped = stmt.subquery()
+    projected = []
+    for _, column in _pk_keys(source):
+        key = scoped.corresponding_column(cast(KeyedColumnElement[Any], column))
+        if key is None:
+            raise ValueError("get_query must select all primary key columns")
+        projected.append(key)
+    return cast(Select[Any], select(*projected).distinct().order_by(*projected))
+
+
 async def iter_view_keys(
     session: Database, view: ModelView[Any], stmt: Select[Any], batch_size: int
 ) -> AsyncGenerator[str]:
     """Stream distinct primary keys from the same statement that defines list membership."""
     source = view._source
-    names, columns = zip(*_pk_keys(source), strict=True)
-    scoped = stmt.subquery()
-    projected = []
-    for column in columns:
-        key = scoped.corresponding_column(column)
-        if key is None:
-            raise ValueError("get_query must select all primary key columns")
-        projected.append(key)
-    keys = select(*projected).distinct().order_by(*projected)
+    names = [name for name, _ in _pk_keys(source)]
+    keys = _distinct_keys(source, stmt)
     result = await session.stream(keys.execution_options(yield_per=batch_size))
     try:
         async for row in result:
@@ -280,6 +285,41 @@ async def iter_view_keys(
                 yield ";".join(str(value) for value in row)
     finally:
         await result.close()
+
+
+async def relation_option_page(
+    session: AsyncSession,
+    model: type[Any],
+    stmt: Select[Any],
+    display: Callable[[Any], str],
+    *,
+    offset: int,
+    size: int,
+    label_query: str,
+) -> tuple[list[tuple[str, str]], int | None]:
+    """Page through scoped records, checking Python display labels when required."""
+    keys = _distinct_keys(model, stmt)
+    needle = label_query.casefold()
+    batch_size = max(200, size + 1) if needle else size + 1
+    options: list[tuple[str, str]] = []
+    while True:
+        page = (await session.execute(keys.offset(offset).limit(batch_size))).all()
+        pks = [";".join(str(value) for value in row) for row in page]
+        rows = await fetch_by_pks(session, model, pks, stmt=stmt)
+        by_pk = {pk_string_for(model, row): row for row in rows}
+        for position, pk in enumerate(pks, start=offset):
+            if pk not in by_pk:
+                continue
+            label = display(by_pk[pk])
+            if needle and needle not in label.casefold():
+                continue
+            if len(options) == size:
+                # Resume at the lookahead match after any skipped labels.
+                return options, position
+            options.append((pk, label))
+        if len(pks) < batch_size:
+            return options, None
+        offset += len(pks)
 
 
 async def run_list(

@@ -163,14 +163,49 @@
 {%- endmacro %}
 
 {% macro filter_panel(filter, value, options) -%}
-{%- if filter.kind in ("choice", "relation") %}
+{%- if filter.kind == "relation" %}
+{%- set labels = dict(options) -%}
+{%- set selected = [] -%}
+{%- for pk in value.values -%}{%- set _ = selected.append((pk, labels.get(pk, pk))) -%}{%- endfor -%}
+{%- set url = base_url ~ '_filter-options/' ~ filter.name|urlencode -%}
+<div x-data="relationFilter({{ url|tojson|forceescape }}, {{ selected|tojson|forceescape }})" class="space-y-2">
+  <label class="relative block">
+    <span class="pointer-events-none absolute inset-y-0 left-2 flex items-center text-fg-muted">{{ icon('search', 'size-3.5') }}</span>
+    <input type="search" @focus.once="load()" @input="search($el.value)" @keydown.enter.prevent maxlength="200"
+           placeholder="{{ gettext('Search…') }}" aria-label="{{ gettext('Search %(field)s options', field=filter.label|lower) }}" class="w-full rounded-md border border-input bg-surface py-1 pl-7 pr-2 text-sm">
+  </label>
+  <div class="max-h-48 space-y-0.5 overflow-y-auto">
+    <template x-for="option in visibleOptions" :key="option[0]">
+      <label class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-2">
+        <input type="checkbox" name="{{ filter.key }}" :value="option[0]" :checked="isSelected(option[0])" class="hx-filter-pick"
+               @change="pick(option, $el.checked)" @hxadmin-clear="pick(option, false)">
+        <span class="min-w-0 wrap-anywhere" x-text="option[1]"></span>
+      </label>
+    </template>
+  </div>
+  <div class="text-sm text-fg-muted" role="status">
+    <span x-show="loading" x-cloak>{{ gettext('Loading…') }}</span>
+    <span x-show="loaded && !loading && !failed && !options.length" x-cloak>{{ gettext('No matches.') }}</span>
+    <span x-show="failed" x-cloak>{{ gettext('Could not load options.') }}</span>
+  </div>
+  <button type="button" class="text-sm text-accent hover:underline" x-show="failed || nextOffset !== null" x-cloak
+          :disabled="loading" @click="load(nextOffset ?? 0)"
+          x-text="failed ? {{ gettext('Retry')|tojson|forceescape }} : {{ gettext('More results')|tojson|forceescape }}"></button>
+  {%- if filter.nullable %}
+  <label class="flex items-center gap-2 border-t border-border pt-2 text-sm text-fg-muted"><input type="checkbox" name="{{ filter.key }}.empty" value="1"{% if value.empty %} checked{% endif %} class="hx-filter-pick"> {{ gettext('Empty') }}</label>
+  {%- endif %}
+  <div class="flex justify-end border-t border-border pt-2">
+    <button type="button" class="text-sm text-fg-muted hover:text-fg hover:underline" @click="hxadminClearFilter({{ filter.key|tojson|forceescape }})">{{ gettext('Clear') }}</button>
+  </div>
+</div>
+{%- elif filter.kind == "choice" %}
 <div x-data="{ q: '' }" class="space-y-2">
   <label class="relative block">
     <span class="pointer-events-none absolute inset-y-0 left-2 flex items-center text-fg-muted">{{ icon('search', 'size-3.5') }}</span>
     <input type="search" x-model="q" placeholder="{{ gettext('Search…') }}" aria-label="{{ gettext('Search %(field)s options', field=filter.label|lower) }}" class="w-full rounded-md border border-input bg-surface py-1 pl-7 pr-2 text-sm">
   </label>
   <div class="max-h-48 space-y-0.5 overflow-y-auto">
-    {%- for raw, label in (filter.choices if filter.kind == "choice" else options) %}
+    {%- for raw, label in filter.choices %}
     <label class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-2" x-show="!q || {{ label|lower|tojson|forceescape }}.includes(q.toLowerCase())">
       <input type="checkbox" name="{{ filter.key }}" value="{{ raw }}"{% if raw in value.values %} checked{% endif %} class="hx-filter-pick"> {{ gettext(label) if filter.field.kind == 'bool' else label }}
     </label>

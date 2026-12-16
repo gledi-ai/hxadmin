@@ -131,13 +131,18 @@ Range bounds are written back the way their inputs write them (`2026-02-01` on a
 
 Nullable columns and optional relations get an extra **Empty** checkbox (`f.<name>.empty=1`) that also matches rows without a value. Different filters combine with AND.
 
-Relation filters offer the first 100 rows of the related model, through its view's `get_query` when it is registered, in that query's own order and then by primary key. If the related view is not accessible to the current user, the filter is hidden. Matching a checked row compares primary keys only; it narrows rows the list already shows and does not apply the related view's `get_query` again. Filters on to-many relations, on the side of a one-to-one without the foreign key, and on JSON columns are not supported and raise at registration.
+Relation filters load 20 options at a time, ordered by related primary key. Open the filter to browse, or type to search all available options. Choose **More results** to keep browsing and check multiple records across searches. Checked records stay visible when the option search changes. **Empty** also matches rows with no related record, and the filter URL still stores the checked primary keys.
+
+When a related view is registered, the options and selected labels use its `get_query`. An inaccessible related view hides the filter. Set `searchable` on the related view to search those columns in the database before fetching options. For example, set `searchable = ("email",)` on `UserView` to find assignees by email. Without configured search columns, hxadmin checks the displayed labels in batches. Configure `searchable` for large related tables.
+
+Matching a checked row compares primary keys and narrows the list's own authorized query. Filters on to-many relations, on the side of a one-to-one without the foreign key, and on JSON columns raise at registration.
 
 Each visible filter gets its own pill in the toolbar: dashed with a `+` icon and the label when inactive, solid with the label and a summary of the active value when it has one. The summary shows up to two values as badges (otherwise "N selected"), a range as `≥ 2`, `≤ 5` or `2–5`, and text as the quoted value, with "+ Empty" appended when set (or "Empty" alone).
 
 Clicking a pill opens its popover, and changes apply immediately. Every popover ends with Empty (nullable filters only) and Clear:
 
-- choice and relation filters: a search box that narrows the options, then a checkbox list;
+- choice filters use a search box to narrow the checkbox list;
+- relation filters use a server-side search and a paged checkbox list;
 - numeric ranges: From and To number inputs;
 - date, datetime and time ranges: From and To [date pickers](forms.md#dates-and-times), which submit ISO values (`2026-09-23`, `2026-09-23T14:30`, `14:30`) under the same `f.<name>.min` / `.max` names;
 - text: one "Contains…" input.

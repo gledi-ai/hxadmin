@@ -172,6 +172,9 @@ msgstr "Contient…"
 msgid "Correct the highlighted rows and upload the file again."
 msgstr "Corrigez les lignes mises en évidence et envoyez à nouveau le fichier."
 
+msgid "Could not load options."
+msgstr "Impossible de charger les options."
+
 #, python-format
 msgid "Couldn't delete %(model)s “%(label)s”: other records still refer to it."
 msgstr ""
@@ -386,6 +389,9 @@ msgstr "Colonnes obligatoires manquantes : %(columns)s."
 msgid "More actions"
 msgstr "Autres actions"
 
+msgid "More results"
+msgstr "Plus de résultats"
+
 msgid "More than one record matches this row."
 msgstr "Plusieurs enregistrements correspondent à cette ligne."
 
@@ -513,6 +519,9 @@ msgstr "Réinitialiser les filtres"
 
 msgid "Results"
 msgstr "Résultats"
+
+msgid "Retry"
+msgstr "Réessayer"
 
 msgid "Reviewed by"
 msgstr "Examinée par"

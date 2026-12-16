@@ -325,25 +325,21 @@ async def author_labels(
         admin.register(ScopedUserView)
     request = Request({"type": "http", "method": "GET", "query_string": b"", "headers": []})
     view = PostView()
-    labels = await relation_labels(
-        admin, request, session, view.filters, parse(view, query), with_options=True
-    )
+    labels = await relation_labels(admin, request, session, view.filters, parse(view, query))
     return labels["author"]
 
 
 @pytest.mark.anyio
-async def test_relation_options_are_scoped_limited_and_keep_the_selection(
+async def test_selected_relation_labels_respect_target_scope(
     factory: AppFactory, session: AsyncSession
 ) -> None:
     labels = await author_labels(factory, session, "f.author=102&f.author=1", registered=True)
-    assert [pk for pk, _ in labels] == [str(n) for n in range(2, 103)]
-    assert labels[-1] == ("102", "u102@x.io")
+    assert labels == [("102", "u102@x.io")]
 
 
 @pytest.mark.anyio
-async def test_relation_options_of_an_unregistered_target_use_the_whole_table(
+async def test_selected_relation_labels_work_without_a_registered_target(
     factory: AppFactory, session: AsyncSession
 ) -> None:
     labels = await author_labels(factory, session, "f.author=1", registered=False)
-    assert len(labels) == 100
-    assert labels[0] == ("1", "hidden@x.io")
+    assert labels == [("1", "hidden@x.io")]

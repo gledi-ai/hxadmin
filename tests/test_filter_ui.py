@@ -58,9 +58,77 @@ def build(factory: AppFactory, user_view: type[ModelView[User]] = UserView) -> F
     return app
 
 
+def test_relation_filter_finds_a_scoped_author_beyond_the_initial_options(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    async def many_authors(session: AsyncSession) -> None:
+        session.add_all(User(id=i, email=f"author{i}@x.io") for i in range(1, 2002))
+        session.add_all(
+            [
+                User(id=2002, email="late_author@x.io"),
+                User(id=2003, email="late_author_hidden@x.io", active=False),
+                User(id=2004, email="latexauthor@x.io"),
+                Post(title="Late author's post", author_id=2002),
+                Post(title="Second post by the same author", author_id=2002),
+                Post(title="Another post", author_id=1),
+            ]
+        )
+
+    class ReadOnlyPosts(PostView):
+        can_create = can_edit = False
+
+    class ActiveUsers(UserView):
+        searchable = ("email",)
+
+        def get_query(self, request: Request) -> Select[User]:
+            return select(User).outerjoin(User.posts).where(User.active.is_(True))
+
+    app = factory.app(seed=many_authors)
+    admin = HxAdmin(app, session=factory.get_session, auth=allow_all, prefix="/staff")
+    admin.register(ReadOnlyPosts)
+    admin.register(ActiveUsers)
+    with make_client(app) as client:
+        lookup = client.get("/staff/post/_filter-options/author", params={"q": "LATE_AUTHOR"})
+        filtered = client.get("/staff/post/?f.author=2002")
+
+    assert lookup.status_code == status.HTTP_200_OK
+    assert lookup.json() == {"options": [["2002", "late_author@x.io"]], "next_offset": None}
+    assert "/staff/post/_filter-options/author" in filtered.text
+    assert "late_author@x.io" in filtered.text
+    assert "Late author&#39;s post" in filtered.text
+    assert "Another post" not in filtered.text
+
+
+def test_relation_filter_pages_display_matches_for_an_unregistered_target(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    async def many_authors(session: AsyncSession) -> None:
+        session.add_all(User(id=i, email=f"author{i}@x.io") for i in range(1, 2010))
+        session.add_all(User(id=i, email=f"late{i}@x.io") for i in range(2010, 2032))
+
+    app = factory.app(seed=many_authors)
+    admin = HxAdmin(app, session=factory.get_session, auth=allow_all)
+    admin.register(PostView)
+    with make_client(app) as client:
+        path = "/admin/post/_filter-options/author"
+        first = client.get(path, params={"q": "LATE"}).json()
+        second = client.get(path, params={"q": "LATE", "offset": first["next_offset"]}).json()
+        empty = client.get(path, params={"q": "missing"}).json()
+
+    assert len(first["options"]) == 20
+    assert first["options"][0] == ["2010", "late2010@x.io"]
+    assert first["options"][-1] == ["2029", "late2029@x.io"]
+    assert second == {
+        "options": [["2030", "late2030@x.io"], ["2031", "late2031@x.io"]],
+        "next_offset": None,
+    }
+    assert empty == {"options": [], "next_offset": None}
+
+
 def test_panel_reflects_the_current_filters(factory: AppFactory, make_client: MakeClient) -> None:
     with make_client(build(factory)) as client:
         html = client.get("/admin/post/?f.status=published&f.score.min=1&f.author=2").text
+        options = client.get("/admin/post/_filter-options/author").json()
     assert 'id="list-filters"' in html
     assert 'id="filter-status-summary"' in html
     assert 'id="filter-score-summary"' in html
@@ -70,8 +138,11 @@ def test_panel_reflects_the_current_filters(factory: AppFactory, make_client: Ma
     assert 'name="f.status" value="published" checked class="hx-filter-pick"' in html
     assert 'name="f.status" value="draft" class="hx-filter-pick"' in html
     assert 'name="f.score.min" value="1"' in html
-    assert 'name="f.author" value="1" class="hx-filter-pick"> ada@x.io' in html
-    assert 'name="f.author" value="2" checked class="hx-filter-pick"> bob@x.io' in html
+    assert "[[&#34;2&#34;, &#34;bob@x.io&#34;]]" in html
+    assert options == {
+        "options": [["1", "ada@x.io"], ["2", "bob@x.io"], ["3", "cy@y.io"]],
+        "next_offset": None,
+    }
     assert 'name="f.published_at.empty"' in html
     assert 'name="f.status.empty"' not in html
     assert '<button type="button" class="{{' not in html
@@ -138,6 +209,47 @@ document.elements["list-filters"] = { elements: els, requestSubmit() { submitted
 const value = (e) => (e.type === "checkbox" ? e.checked : e.value);
 const state = () => Object.fromEntries(els.map((e) => [e.name, value(e)]));
 """
+
+
+@needs_node
+def test_relation_picker_keeps_selections_across_searches_and_ignores_stale_results(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    with make_client(build(factory)) as client:
+        html = client.get("/admin/post/?f.author=2").text
+    probe = """
+    const requests = [];
+    let nextSearch;
+    globalThis.fetch = (url, {signal}) => new Promise(resolve => {
+      requests.push({url, signal, resolve});
+    });
+    globalThis.setTimeout = (callback) => { nextSearch = callback; };
+    const respond = (index, options) => requests[index].resolve({
+      ok: true, json: async () => ({options, next_offset: null}),
+    });
+
+    (async () => {
+      const picker = factories.relationFilter('/admin/post/_filter-options/author', [['2', 'Bob']]);
+      const old = picker.load();
+      picker.search('ada');
+      const fresh = nextSearch();
+      respond(1, [['1', 'Ada']]);
+      await fresh;
+      respond(0, [['3', 'Cy']]);
+      await old;
+      const visible = picker.visibleOptions.map(([pk]) => [pk, picker.isSelected(pk)]);
+      picker.pick(['2', 'Bob'], false);
+      console.log(JSON.stringify([
+        requests[0].signal.aborted, requests[1].url, visible, picker.visibleOptions,
+      ]));
+    })();
+    """
+    assert run_layout_js(html, probe) == [
+        True,
+        "/admin/post/_filter-options/author?q=ada&offset=0",
+        [["2", True], ["1", False]],
+        [["1", "Ada"]],
+    ]
 
 
 @needs_node
@@ -221,9 +333,15 @@ def test_relation_filter_hidden_when_target_is_inaccessible(
 ) -> None:
     with make_client(build(factory, HiddenUserView)) as client:
         html = client.get("/admin/post/?f.author=2").text
+        hidden = client.get("/admin/post/_filter-options/author")
+        undeclared = client.get("/admin/post/_filter-options/tags")
+        scalar = client.get("/admin/post/_filter-options/status")
     assert 'name="f.author"' not in html
     assert 'id="filter-author-summary"' not in html
     assert "Showing 1\N{EN DASH}3 of 3" in html
+    assert hidden.status_code == status.HTTP_403_FORBIDDEN
+    assert undeclared.status_code == status.HTTP_404_NOT_FOUND
+    assert scalar.status_code == status.HTTP_404_NOT_FOUND
 
 
 def test_action_rerender_keeps_filters(factory: AppFactory, make_client: MakeClient) -> None:

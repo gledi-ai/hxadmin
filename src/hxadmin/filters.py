@@ -38,7 +38,6 @@ if TYPE_CHECKING:
 type FilterKind = Literal["choice", "range", "text", "relation"]
 
 PREFIX = "f."
-RELATION_OPTIONS_LIMIT = 100
 _TEXT_MAX = 200
 _BOOL_CHOICES = (("true", "Yes"), ("false", "No"))
 _RANGE_INPUTS: dict[FieldKind, str] = {
@@ -325,27 +324,20 @@ async def relation_labels(
     session: AsyncSession,
     filters: Sequence[Filter],
     values: Sequence[FilterValue],
-    *,
-    with_options: bool,
 ) -> dict[str, list[tuple[str, str]]]:
-    """`(pk, label)` pairs per relation filter: the selected rows, plus the first options."""
+    """`(pk, label)` pairs for the selected rows of each relation filter."""
     selected = {v.name: v.values for v in values}
     labels: dict[str, list[tuple[str, str]]] = {}
     for filter_ in filters:
         field = filter_.field
         chosen = selected.get(filter_.name, ())
-        if not isinstance(field, RelationField) or not (with_options or chosen):
+        if not isinstance(field, RelationField) or not chosen:
             continue
         stmt = admin.relation_scope(request, field.target)
         if stmt is None:
             continue
-        rows: list[Any] = []
-        if with_options:
-            pk_columns = cast(Mapper[Any], inspect(field.target)).primary_key
-            limited = stmt.order_by(*pk_columns).limit(RELATION_OPTIONS_LIMIT)
-            rows.extend((await session.scalars(limited)).all())
-        if chosen:
-            rows.extend(await fetch_by_pks(session, field.target, list(chosen), stmt=stmt))
-        pairs = {pk_string_for(field.target, row): admin.display(row) for row in rows}
-        labels[filter_.name] = list(pairs.items())
+        rows = await fetch_by_pks(session, field.target, chosen, stmt=stmt)
+        labels[filter_.name] = [
+            (pk_string_for(field.target, row), admin.display(row)) for row in rows
+        ]
     return labels

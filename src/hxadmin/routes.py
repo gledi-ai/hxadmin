@@ -20,7 +20,7 @@ from sqlalchemy.orm import Mapper, RelationshipProperty, with_parent
 from starlette.datastructures import FormData, QueryParams
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from hxadmin.actions import Action, ActionResult
 from hxadmin.approval_routes import build_approval_router
@@ -90,6 +90,7 @@ from hxadmin.query import (
     iter_view_keys,
     list_statement,
     parse_list_params,
+    relation_option_page,
     run_list,
     view_rows,
     view_rows_by_key,
@@ -285,13 +286,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         session: Database,
         view: ModelView[Any],
         query: QueryParams | None = None,
-        *,
-        panel: bool = False,
     ) -> dict[str, Any]:
-        """List template context for `query` (default: the request's).
-
-        `panel` also loads the filter panel's relation options.
-        """
+        """List template context for `query` (default: the request's)."""
         saved = await _personal_views(request, session, view.identity)
         params, filters = _main_list_params(request, view, query, saved)
         result = await run_list(
@@ -302,9 +298,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             relation_scope=partial(admin.relation_scope, request),
         )
         labels = (
-            await relation_labels(
-                admin, request, session, filters, params.filters, with_options=panel
-            )
+            await relation_labels(admin, request, session, filters, params.filters)
             if isinstance(session, AsyncSession)
             else {}
         )
@@ -620,9 +614,45 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     ) -> HTMLResponse:
         view = _view(admin, request, identity)
         htmx = _is_htmx(request)
-        context = await _list_context(request, session, view, panel=not htmx)
+        context = await _list_context(request, session, view)
         return admin.render(
             request, "hxadmin/list/_table.html" if htmx else "hxadmin/list.html", context
+        )
+
+    @router.get("/{identity}/_filter-options/{name}", name="filter_options")
+    async def filter_options(
+        request: Request,
+        identity: str,
+        name: str,
+        session: Annotated[AsyncSession, Depends(admin.current_session)],
+        offset: Annotated[int, Query(ge=0, le=INT64_MAX)] = 0,
+    ) -> JSONResponse:
+        view = _view(admin, request, identity)
+        field = next((f.field for f in view.filters if f.name == name), None)
+        if not isinstance(field, RelationField):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        stmt = admin.relation_scope(request, field.target)
+        if stmt is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        target = admin.view_for(field.target)
+        q = request.query_params.get("q", "").strip()[:200]
+        if target is not None and target.searchable:
+            stmt = apply_search(
+                stmt, target, q, relation_scope=partial(admin.relation_scope, request)
+            )
+            q = ""
+        options, next_offset = await relation_option_page(
+            session,
+            field.target,
+            stmt,
+            admin.display,
+            offset=offset,
+            size=LOOKUP_LIMIT,
+            label_query=q,
+        )
+        return JSONResponse(
+            {"options": options, "next_offset": next_offset},
+            headers={"Cache-Control": "private, no-store"},
         )
 
     @router.post("/{identity}/_saved-views", name="saved_list_view")
