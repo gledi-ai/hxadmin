@@ -8,8 +8,56 @@ The list page at `/{prefix}/{identity}/` searches, sorts, filters and paginates 
 | `sort`, `dir` | Sort column and `asc` / `desc`; ties are broken by primary key; with no sort, rows keep `get_query`'s own order, then primary key |
 | `page`, `size` | Page number and page size (one of `page_size_options`) |
 | `f.<name>...` | Filters, below |
+| `preset` | A named list preset, a personal saved view, or `all` |
 
 Invalid values fall back to the defaults, and a page past the end shows the last page. Requests with `HX-Request: true` get only the table partial, plus out-of-band updates for the filter summaries, the Reset button and the export links, so an open filter popover stays open while the table refreshes.
+
+## Named list presets
+
+Use `ListPreset` on a `ModelView` or `TableView` to give operators one-click access to recurring lists.
+
+```python
+from hxadmin import ListPreset, ModelView
+
+
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    list_filters = ("status", "assignee", "priority")
+    list_presets = (
+        ListPreset("open", "Open tasks", filters={"status": ("todo", "doing")}),
+        ListPreset("unassigned", "Unassigned", filters={"assignee.empty": "1"}),
+        ListPreset("urgent", "Urgent", filters={"priority.min": "3"}, sort=("priority", "desc")),
+    )
+    default_list_preset = "open"
+```
+
+Each key must be unique and use lowercase letters, digits, hyphens, or underscores. Start with a letter or digit. Leave `all` and the `saved-` prefix for hxadmin. Filter keys and values use the same format as [list filters](#filters) with the `f.` prefix omitted. A sequence supplies multiple values. A preset can also supply `search`, `sort`, and `page_size`. Configuration errors raise when the view is registered.
+
+The default preset applies when opening the list without query parameters. Choose **All** to open the full authorized list. Selecting a preset starts at page one with its configured search, sort, and filters. Operators can edit the controls and clear filters. The list URL preserves those changes as well as the selected preset, and exports use the same state. A URL such as `?preset=open&f.priority.min=3` starts with the named preset and adds a minimum priority. An unknown preset key returns 404.
+
+### Personal saved views
+
+Enable personal views with a table and an owner resolver. Register the table on your application metadata and create it through the same migrations as your other tables.
+
+```python
+from hxadmin import HxAdmin, define_saved_views_table
+
+saved_views = define_saved_views_table(Base.metadata)
+admin = HxAdmin(
+    app,
+    session=get_session,
+    auth=current_user,
+    saved_views_table=saved_views,
+    saved_view_owner=lambda request: str(request.state.hxadmin_user.id),
+)
+```
+
+Return a stable, unique key for each signed-in operator. Include the tenant in the key when the same user needs separate lists per tenant. Return `None` to disable personal views for a request.
+
+Set up the list and open **Saved views** to save its search, filters, sort, and page size. Select a personal view to rename it, update it from the list, make it the default, or delete it. A personal default takes precedence when opening the bare list URL. Choose **Use app default** to clear it. Saved names must be unique per operator and list.
+
+Choose **Shareable link** to open a URL containing the current search, filters, and sort without the personal view ID. The recipient sees matching rows within their own access scope. Try preset tabs and personal views on **Tasks** in the ORM demo.
 
 ## Table
 

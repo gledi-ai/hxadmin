@@ -789,3 +789,43 @@ msgstr "à %(admin)s"
 #, python-brace-format
 msgid "{count} selected"
 msgstr "Sélection : {count}"
+
+msgid "List views"
+msgstr "Vues de la liste"
+
+msgid "All"
+msgstr "Tout"
+
+msgid "Shareable link"
+msgstr "Lien partageable"
+
+msgid "Saved views"
+msgstr "Vues enregistrées"
+
+msgid "Save current view"
+msgstr "Enregistrer la vue actuelle"
+
+msgid "View name"
+msgstr "Nom de la vue"
+
+msgid "Manage this view"
+msgstr "Gérer cette vue"
+
+msgid "Rename"
+msgstr "Renommer"
+
+msgid "Update from list"
+msgstr "Mettre à jour depuis la liste"
+
+msgid "Use app default"
+msgstr "Utiliser la vue par défaut de l’application"
+
+msgid "Make default"
+msgstr "Définir par défaut"
+
+#, python-format
+msgid "Enter a view name of 1 to %(limit)s characters."
+msgstr "Saisissez un nom de vue de 1 à %(limit)s caractères."
+
+msgid "The view could not be saved. Check the name or try again."
+msgstr "La vue n’a pas pu être enregistrée. Vérifiez le nom ou réessayez."

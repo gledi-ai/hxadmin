@@ -30,6 +30,7 @@
 </div>
 {% endif %}
 {% if filters is defined and htmx %}
+{% if list_presets or saved_views is not none %}{% include "hxadmin/list/_presets.html" %}{% endif %}
 {% for filter in filters %}{{ m.filter_summary_span(filter, params.filter_value(filter.name), filter_options.get(filter.name, []), oob=True) }}{% endfor %}
 {{ m.filter_reset(params.filters, oob=True) }}
 {{ m.list_count(result.total, oob=True) }}
@@ -38,6 +39,10 @@
 {% endif %}
 {% if push_url %}
 <div id="list-state">
+  {% if params.preset %}
+  <input type="hidden" name="preset" value="{{ params.preset }}" form="list-filters">
+  <input type="hidden" name="preset_state" value="1" form="list-filters">
+  {% endif %}
   <input type="hidden" name="sort" value="{{ params.sort or '' }}">
   <input type="hidden" name="dir" value="{{ params.dir }}">
   <input type="hidden" name="size" value="{{ params.size }}">
@@ -47,9 +52,9 @@
 {% if result.total == 0 %}
 {% set filtered = params.q or params.filters %}
 {% if filtered %}
-{{ m.empty_state('inbox', gettext('No %(models)s match these filters', models=view.name_plural|lower), action=m.button(gettext('Reset filters'), 'secondary', href=base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
+{{ m.empty_state('inbox', gettext('No %(models)s match these filters', models=view.name_plural|lower), action=m.button(gettext('Reset filters'), 'secondary', href=(base_url ~ '?' ~ params.qs(q='', filters=(), page=1)) if params.preset else base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
 {% else %}
-{{ m.empty_state('inbox', gettext('No %(models)s yet', models=view.name_plural|lower), action=m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) if push_url and view.allows_operation(request, 'create') else none, class='bg-surface') }}
+{{ m.empty_state('inbox', gettext('No %(models)s yet', models=view.name_plural|lower), action=m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new') ~ list_suffix|default('')) if push_url and view.allows_operation(request, 'create') else none, class='bg-surface') }}
 {% endif %}
 {% else %}
 <div class="space-y-2 sm:hidden">
@@ -73,7 +78,7 @@
         <div class="flex items-center justify-between gap-2">
           {% call list_cell(obj, primary, row_editable) %}
           {% if primary.name == view.link_name and view.allows_operation(request, 'view') %}
-          <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="truncate font-medium text-accent hover:underline">{{ m.cell(view, primary, view.cell(obj, primary.name), link=False) }}</a>
+          <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) ~ list_suffix|default('') }}" class="truncate font-medium text-accent hover:underline">{{ m.cell(view, primary, view.cell(obj, primary.name), link=False) }}</a>
           {% else %}
           <span class="truncate font-medium">{{ m.cell(view, primary, view.cell(obj, primary.name), link=primary.name in view.list_relation_links) }}</span>
           {% endif %}
@@ -127,7 +132,7 @@
         <td class="px-3 py-2{{ '' if field.name == view.stretch_name else ' whitespace-nowrap' }}{{ ' text-right tabular-nums' if field.kind in ('int', 'float', 'decimal') else '' }}">
           {%- call list_cell(obj, field, row_editable) -%}
             {% if field.name == view.link_name and view.allows_operation(request, 'view') %}
-            <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>
+            <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) ~ list_suffix|default('') }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>
             {% else %}
             {{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}
             {% endif %}

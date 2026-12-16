@@ -27,6 +27,7 @@ from hxadmin.fields import (
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
 from hxadmin.forms import build_schema
+from hxadmin.list_presets import ListPreset, resolve_list_presets
 from hxadmin.pk import pk_clauses_for, pk_string_for
 
 if TYPE_CHECKING:
@@ -76,6 +77,8 @@ class ModelView[T]:
     prevent_stale_writes: ClassVar[bool] = False
     can_delete: ClassVar[bool] = True
     list_filters: ClassVar[tuple[str, ...]] = ()
+    list_presets: ClassVar[tuple[ListPreset, ...]] = ()
+    default_list_preset: ClassVar[str | None] = None
     export_formats: ClassVar[tuple[ExportFormat, ...]] = ()
     export_columns: ClassVar[tuple[str, ...]] = ()
     export_max_rows: ClassVar[int | None] = 10_000
@@ -235,6 +238,7 @@ class ModelView[T]:
         self.filters: tuple[Filter, ...] = resolve_filters(
             owner, self._source, self.fields, self.list_filters
         )
+        self.configured_list_presets = resolve_list_presets(self)
         check_export_formats(owner, self.export_formats)
         self.export_fields = (
             self._resolve(self.export_columns) if self.export_columns else self.list_fields

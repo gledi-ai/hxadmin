@@ -1,0 +1,66 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% macro preset_link(key, label, current) -%}
+<a href="{{ base_url }}?preset={{ key }}"{% if current == key %} aria-current="page"{% endif %}
+   class="rounded-md px-3 py-1.5 text-sm font-medium {{ 'bg-accent-soft text-accent' if current == key else 'text-fg-muted hover:bg-surface-2 hover:text-fg' }}">{{ label }}</a>
+{%- endmacro %}
+
+{% macro manage_button(operation, label) -%}
+<button type="submit" name="operation" value="{{ operation }}"{% if operation != 'rename' %} formnovalidate{% endif %}
+        class="h-8 rounded-md border border-input bg-surface px-2.5 text-sm hover:bg-surface-2">{{ label }}</button>
+{%- endmacro %}
+
+{% set params = result.params %}
+<div id="list-presets" class="mb-3 flex flex-wrap items-start justify-between gap-2"{% if htmx %} hx-swap-oob="true"{% endif %}>
+  <nav class="flex min-w-0 flex-wrap gap-1" aria-label="{{ gettext('List views') }}">
+    {% set entries = [('all', gettext('All'))] + list_presets %}
+    {% for key, label in entries %}
+    {{ preset_link(key, label, params.preset) }}
+    {% endfor %}
+    {% if saved_views %}
+      {% for key, saved in saved_views.items() %}
+      {{ preset_link(key, saved.preset.label, params.preset) }}
+      {% endfor %}
+    {% endif %}
+  </nav>
+  <div class="flex items-start gap-2">
+    {% set share_url = base_url ~ '?' ~ params.qs(preset='all', page=none) %}
+    {{ m.button(gettext('Shareable link'), 'secondary', href=share_url) }}
+    {% if saved_views is not none %}
+    {% set manage_url = base_url ~ '_saved-views' %}
+    {% set saved = saved_views.get(params.preset) %}
+    <details class="relative">
+      <summary class="flex h-8 cursor-pointer list-none items-center rounded-md border border-input bg-surface px-2.5 text-sm font-medium hover:bg-surface-2">{{ gettext('Saved views') }}</summary>
+      <div class="absolute right-0 z-20 mt-1 w-72 space-y-3 rounded-lg border border-border bg-surface p-3 shadow-lg">
+        <form method="post" action="{{ manage_url }}" class="space-y-2">
+          <input type="hidden" name="query" value="{{ params.qs(page=none) }}">
+          <label class="block text-sm font-medium" for="new-view-name">{{ gettext('Save current view') }}</label>
+          <div class="flex gap-2">
+            <input id="new-view-name" class="h-8 min-w-0 flex-1 rounded-md border border-input bg-surface px-2 text-sm" name="label" maxlength="100" required placeholder="{{ gettext('View name') }}">
+            <button type="submit" name="operation" value="create" class="h-8 rounded-md bg-accent px-3 text-sm font-medium text-accent-fg">{{ gettext('Save') }}</button>
+          </div>
+        </form>
+        {% if saved %}
+        <form method="post" action="{{ manage_url }}" class="space-y-2 border-t border-border pt-3">
+          <input type="hidden" name="query" value="{{ params.qs(page=none) }}">
+          <input type="hidden" name="key" value="{{ params.preset }}">
+          <label class="block text-sm font-medium" for="saved-view-name">{{ gettext('Manage this view') }}</label>
+          <div class="flex gap-2">
+            <input id="saved-view-name" class="h-8 min-w-0 flex-1 rounded-md border border-input bg-surface px-2 text-sm" name="label" maxlength="100" value="{{ saved.preset.label }}" required>
+            {{ manage_button('rename', gettext('Rename')) }}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            {{ manage_button('update', gettext('Update from list')) }}
+            {% if saved.is_default %}
+              {{ manage_button('clear-default', gettext('Use app default')) }}
+            {% else %}
+              {{ manage_button('default', gettext('Make default')) }}
+            {% endif %}
+            {{ manage_button('delete', gettext('Delete')) }}
+          </div>
+        </form>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+  </div>
+</div>

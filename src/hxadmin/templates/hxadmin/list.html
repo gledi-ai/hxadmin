@@ -9,10 +9,11 @@
     {% if view.allows_approval_requests(request) %}{{ m.button(gettext('Change requests'), 'secondary', href=admin.url(request, '/' ~ view.identity ~ '/_approvals/queue')) }}{% endif %}
     {% if view.allows_import(request) %}{{ m.button(gettext('Import CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload')) }}{% endif %}
     {% if view.allows_import_update(request) %}{{ m.button(gettext('Update from CSV'), 'secondary', icon='upload', href=admin.url(request, '/' ~ view.identity ~ '/_import/upload') ~ '?update=true') }}{% endif %}
-    {% if view.allows_operation(request, 'create') %}{{ m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new')) }}{% endif %}
+    {% if view.allows_operation(request, 'create') %}{{ m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new') ~ list_suffix) }}{% endif %}
   </div>
 </div>
 <div x-data="bulk()">
+  {% if list_presets or saved_views is not none %}{% include "hxadmin/list/_presets.html" %}{% endif %}
   {% include "hxadmin/list/_toolbar.html" %}
   <div id="list" class="hx-list">
     {% include "hxadmin/list/_table.html" %}

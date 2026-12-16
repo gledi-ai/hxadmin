@@ -7,7 +7,9 @@ from hxadmin.audit import define_audit_table
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
 from hxadmin.forms import FormError
+from hxadmin.list_presets import ListPreset
 from hxadmin.pages import Page
+from hxadmin.saved_views import define_saved_views_table
 from hxadmin.storage import FileStorage, LocalFileStorage
 from hxadmin.tables import TableView
 from hxadmin.views import BadgeTone, ModelOperation, ModelView, RecordOperation
@@ -30,6 +32,7 @@ __all__ = [
     "FormWidget",
     "HxAdmin",
     "ImageField",
+    "ListPreset",
     "LocalFileStorage",
     "ModelOperation",
     "ModelView",
@@ -43,4 +46,5 @@ __all__ = [
     "action",
     "define_approval_table",
     "define_audit_table",
+    "define_saved_views_table",
 ]

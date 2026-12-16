@@ -2,7 +2,7 @@ import logging
 from base64 import b64encode
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
@@ -40,7 +40,7 @@ from hxadmin.fields import (
     RelationField,
     field_widget,
 )
-from hxadmin.filters import relation_labels, visible_filters
+from hxadmin.filters import Filter, relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
     FormErrors,
@@ -76,9 +76,11 @@ from hxadmin.inlines import (
     parse_inlines,
     related_form_fields,
 )
+from hxadmin.list_presets import preset_query
 from hxadmin.nav import build_dashboard, build_nav
 from hxadmin.pk import INT64_MAX, pk_string_for
 from hxadmin.query import (
+    ListParams,
     apply_search,
     count_rows,
     fetch_one,
@@ -89,6 +91,7 @@ from hxadmin.query import (
     view_rows_by_key,
     with_relations,
 )
+from hxadmin.saved_views import LABEL_MAX, SavedView
 from hxadmin.tables import TableView
 from hxadmin.toasts import Toast, hx_trigger
 from hxadmin.uploads import FileChanges, PreparedFile, file_name, prepare_files, read_model_form
@@ -193,10 +196,21 @@ def _list_return_url(request: Request, list_url: str) -> str:
 
     Only the query string is reused, so a foreign referer cannot redirect elsewhere.
     """
+    if query := _originating_list_query(request):
+        return f"{list_url}?{query}"
     referer = urlsplit(request.headers.get("referer", ""))
     if referer.path == list_url and referer.query:
         return f"{list_url}?{referer.query}"
     return list_url
+
+
+def _originating_list_query(request: Request) -> str:
+    query = request.query_params.get("_list", "")
+    return str(QueryParams(query)) if query else ""
+
+
+def _list_suffix(query: str) -> str:
+    return f"?{urlencode({'_list': query})}" if query else ""
 
 
 def build_router(admin: "HxAdmin") -> APIRouter:
@@ -204,6 +218,46 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     audit = admin._audit
     if admin._approvals is not None and audit is not None:
         router.include_router(build_approval_router(admin, admin._approvals, audit))
+
+    saved_views = admin._saved_views
+
+    async def _personal_views(
+        request: Request, database: Database, identity: str
+    ) -> dict[str, SavedView] | None:
+        if saved_views is None or (owner := saved_views.owner(request)) is None:
+            return None
+        return await saved_views.list(database, owner, identity)
+
+    def _main_list_params(
+        request: Request,
+        view: ModelView[Any],
+        query: QueryParams | None = None,
+        saved: dict[str, SavedView] | None = None,
+    ) -> tuple[ListParams, tuple[Filter, ...]]:
+        source = request.query_params if query is None else query
+        filters = visible_filters(admin, request, view.filters)
+        key = source.get("preset")
+        if key is None and not source:
+            key = next(
+                (key for key, entry in (saved or {}).items() if entry.is_default),
+                view.default_list_preset,
+            )
+        personal = saved.get(key) if saved is not None and key is not None else None
+        preset = (
+            personal.preset
+            if personal is not None
+            else view.configured_list_presets.get(key)
+            if key is not None
+            else None
+        )
+        if key is not None and key != "all" and preset is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        params = parse_list_params(
+            request, view, query=preset_query(source, preset), filters=filters
+        )
+        if key is not None or view.configured_list_presets or saved is not None:
+            params = replace(params, preset=key or "all")
+        return params, filters
 
     async def _display_matches(session: AsyncSession, stmt: Select[Any], q: str) -> list[Any]:
         """Up to `LOOKUP_LIMIT` rows whose display contains `q`, scanning `LOOKUP_SCAN_MAX` rows."""
@@ -233,8 +287,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
 
         `panel` also loads the filter panel's relation options.
         """
-        filters = visible_filters(admin, request, view.filters)
-        params = parse_list_params(request, view, query=query, filters=filters)
+        saved = await _personal_views(request, session, view.identity)
+        params, filters = _main_list_params(request, view, query, saved)
         result = await run_list(
             session,
             view,
@@ -265,7 +319,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             "result": result,
             "base_url": admin.url(request, f"/{view.identity}/"),
             "push_url": True,
+            "list_suffix": _list_suffix(result.params.qs()) if result.params.preset else "",
             "filters": filters,
+            "list_presets": [(p.key, p.label) for p in view.configured_list_presets.values()],
+            "saved_views": saved,
             "filter_options": labels,
             "htmx": _is_htmx(request),
             "row_actions_by_pk": row_actions_by_pk,
@@ -313,6 +370,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 else None
             ),
             "back_url": _list_return_url(request, admin.url(request, f"/{view.identity}/")),
+            "list_suffix": _list_suffix(_originating_list_query(request)),
         }
 
     def _declared(view: ModelView[Any], name: str, request: Request, *, bulk: bool) -> Action:
@@ -419,7 +477,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         list_url = admin.url(request, f"/{view.identity}/")
         back = _list_return_url(request, list_url)
         if detail_pk is not None:
-            back = admin.url(request, f"/{view.identity}/{detail_pk}")
+            back = admin.url(request, f"/{view.identity}/{detail_pk}") + _list_suffix(
+                _originating_list_query(request)
+            )
         try:
             result = await _invoke_action(request, session, view, declared, target)
             if not isinstance(result, ActionResult):
@@ -446,10 +506,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             await refresh_user(request, session)
         if detail_pk is not None:
             if not view.allows_operation(request, "view"):
-                return admin.redirect(request, list_url, toast=result.toast)
+                return admin.redirect(
+                    request, _list_return_url(request, list_url), toast=result.toast
+                )
             context = await _detail_context(request, session, view, detail_pk)
             if context is None:
-                return admin.redirect(request, list_url, toast=result.toast)
+                return admin.redirect(
+                    request, _list_return_url(request, list_url), toast=result.toast
+                )
             response: Response = admin.render(request, "hxadmin/detail/_panel.html", context)
         else:
             current = QueryParams(urlsplit(request.headers.get("HX-Current-URL", "")).query)
@@ -530,6 +594,67 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             request, "hxadmin/list/_table.html" if htmx else "hxadmin/list.html", context
         )
 
+    @router.post("/{identity}/_saved-views", name="saved_list_view")
+    async def save_list_view(
+        request: Request,
+        identity: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> Response:
+        view = _view(admin, request, identity)
+        if saved_views is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        owner = saved_views.owner(request)
+        if owner is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        async with request.form() as form:
+            operation = form.get("operation")
+            key = form.get("key")
+            raw_label = form.get("label")
+            raw_query = form.get("query")
+        if operation not in ("create", "rename", "update", "delete", "default", "clear-default"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+        values: dict[str, str] = {}
+        if operation in ("create", "rename"):
+            label = raw_label.strip() if isinstance(raw_label, str) else ""
+            if not 1 <= len(label) <= LABEL_MAX:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    _("Enter a view name of 1 to %(limit)s characters.", limit=LABEL_MAX),
+                )
+            values["label"] = label
+        if operation in ("create", "update"):
+            if not isinstance(raw_query, str) or len(raw_query) > 8192:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+            params = parse_list_params(
+                request,
+                view,
+                query=QueryParams(raw_query),
+                filters=visible_filters(admin, request, view.filters),
+            )
+            values["query"] = params.qs(page=None)
+        list_url = admin.url(request, f"/{identity}/")
+        try:
+            if operation == "create":
+                key = await saved_views.create(
+                    session, owner, identity, values["label"], values["query"]
+                )
+            else:
+                if not isinstance(key, str) or not await saved_views.change(
+                    session, owner, identity, key, operation, values
+                ):
+                    await session.rollback()
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            with CancelScope(shield=True):
+                await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                _("The view could not be saved. Check the name or try again."),
+            ) from None
+        target = list_url if operation == "delete" else f"{list_url}?{urlencode({'preset': key})}"
+        return admin.redirect(request, target)
+
     async def _object(
         request: Request,
         session: Database,
@@ -588,19 +713,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         current_values: Sequence[tuple[str, Any]] = (),
     ) -> HTMLResponse:
         list_url = admin.url(request, f"/{view.identity}/")
+        preserved_list = _list_return_url(request, list_url)
+        suffix = _list_suffix(_originating_list_query(request))
         pk = None if created else view.pk_of(obj)
         if related_create is not None:
             action_url = f"{related_create.list_url}/new"
             cancel_url = related_create.parent_url
         elif created:
-            action_url = admin.url(request, f"/{view.identity}/new")
-            cancel_url = list_url
+            action_url = admin.url(request, f"/{view.identity}/new") + suffix
+            cancel_url = preserved_list
         else:
-            action_url = admin.url(request, f"/{view.identity}/{pk}/edit")
+            action_url = admin.url(request, f"/{view.identity}/{pk}/edit") + suffix
             cancel_url = (
-                admin.url(request, f"/{view.identity}/{pk}")
+                admin.url(request, f"/{view.identity}/{pk}") + suffix
                 if view.allows_operation(request, "view")
-                else list_url
+                else preserved_list
             )
         return admin.render(
             request,
@@ -618,6 +745,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "current_values": current_values,
                 "action_url": action_url,
                 "cancel_url": cancel_url,
+                "back_url": preserved_list,
+                "list_suffix": suffix,
                 "created": created,
                 "inlines": inlines,
                 "has_uploads": any(isinstance(field, FileField) for field in fields)
@@ -678,10 +807,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             )
 
     def _after_save(request: Request, view: ModelView[Any], pk: str, then: Any) -> str:
+        suffix = _list_suffix(_originating_list_query(request))
         if then == "another" and view.allows_operation(request, "create"):
-            return admin.url(request, f"/{view.identity}/new")
+            return admin.url(request, f"/{view.identity}/new") + suffix
         if view.allows_operation(request, "view"):
-            return admin.url(request, f"/{view.identity}/{pk}")
+            return admin.url(request, f"/{view.identity}/{pk}") + suffix
         return _list_return_url(request, admin.url(request, f"/{view.identity}/"))
 
     async def _write_table(
@@ -1676,8 +1806,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if pks:
             rows = await view_rows_by_key(session, view, stmt, pks)
             return await export_response(admin, view, fmt, rows)
-        filters = visible_filters(admin, request, view.filters)
-        params = parse_list_params(request, view, filters=filters)
+        saved = await _personal_views(request, session, view.identity)
+        params, _filters = _main_list_params(request, view, saved=saved)
         stmt = list_statement(
             view, stmt, params, relation_scope=partial(admin.relation_scope, request)
         )
@@ -1695,7 +1825,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return admin.redirect(
                 request, f"{list_url}?{query}" if query else list_url, toast=too_many
             )
-        return await export_response(admin, view, fmt, await view_rows(session, view, stmt))
+        response = await export_response(admin, view, fmt, await view_rows(session, view, stmt))
+        if saved is not None:
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @router.api_route("/{identity}/action/{name}", methods=["GET", "POST"], name="bulk_action")
     async def bulk_action(
@@ -1891,7 +2024,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         action_url = admin.url(request, f"/{view.identity}/{pk}/_edit/{name}") + suffix
         if request.method == "GET":
             if not _is_htmx(request):
-                return admin.redirect(request, admin.url(request, f"/{view.identity}/{pk}/edit"))
+                target = admin.url(request, f"/{view.identity}/{pk}/edit")
+                if request.query_params.get("preset"):
+                    target += _list_suffix(query)
+                return admin.redirect(request, target)
             value = await session.run_sync(lambda _: initial_values(admin, view, obj, fields)[name])
             errors = FormErrors()
         else:

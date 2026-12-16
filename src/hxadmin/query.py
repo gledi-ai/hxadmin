@@ -46,6 +46,7 @@ class ListParams:
     page: int
     size: int
     filters: tuple[FilterValue, ...] = ()
+    preset: str | None = None
 
     def filter_value(self, name: str) -> FilterValue:
         """The active value of filter `name`, or an empty one."""
@@ -54,6 +55,8 @@ class ListParams:
     def qs(self, **changes: Any) -> str:
         merged = replace(self, **changes)
         pairs = [
+            ("preset", merged.preset),
+            ("preset_state", "1" if merged.preset else None),
             ("q", merged.q or None),
             *(pair for value in merged.filters for pair in value.pairs()),
             ("sort", merged.sort),

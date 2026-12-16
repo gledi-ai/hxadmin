@@ -25,6 +25,7 @@ from hxadmin import (
     FormTab,
     FormTabs,
     HxAdmin,
+    ListPreset,
     ModelOperation,
     ModelView,
     Page,
@@ -32,10 +33,12 @@ from hxadmin import (
     action,
     define_approval_table,
     define_audit_table,
+    define_saved_views_table,
 )
 
 audit_table = define_audit_table(Base.metadata)
 approval_table = define_approval_table(Base.metadata)
+saved_views_table = define_saved_views_table(Base.metadata)
 
 
 @asynccontextmanager
@@ -69,6 +72,8 @@ admin = HxAdmin(
     audit_table=audit_table,
     audit_actor=lambda user: str(user.id),
     approval_table=approval_table,
+    saved_views_table=saved_views_table,
+    saved_view_owner=lambda request: str(request.state.hxadmin_user.id),
 )
 LOGIN_NOTE = (
     f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access in French. "
@@ -177,6 +182,11 @@ class TaskView(DemoPermissions, ModelView[Task]):
     default_sort = ("due_date", "asc")
     page_size = 5
     list_filters = ("status", "priority", "due_date", "title", "project", "assignee")
+    list_presets = (
+        ListPreset("open", "Open tasks", filters={"status": ("todo", "doing")}),
+        ListPreset("unassigned", "Unassigned", filters={"assignee.empty": "1"}),
+    )
+    default_list_preset = "open"
     export_formats = ("csv", "xlsx")
     export_columns = ("id", *list_columns)
     import_columns = ("title", "project", "status", "priority", "due_date", "assignee")

@@ -43,6 +43,7 @@ from hxadmin.icons import check_icon, icon
 from hxadmin.nav import build_nav
 from hxadmin.origin import is_cross_origin, normalize_origin
 from hxadmin.pages import AdminPage, PageEndpoint, PageHandler
+from hxadmin.saved_views import SavedViews
 from hxadmin.tables import TableView
 from hxadmin.toasts import FLASH_COOKIE, Toast, encode_flash, hx_trigger, read_flash
 from hxadmin.users import user_initials, user_label
@@ -101,6 +102,8 @@ class HxAdmin:
         audit_table: Table | None = None,
         audit_actor: Callable[[Any], str] | None = None,
         approval_table: Table | None = None,
+        saved_views_table: Table | None = None,
+        saved_view_owner: Callable[[Request], str | None] | None = None,
         default_locale: str = "en",
         locale_resolver: Callable[[Request], str | None] | None = None,
     ) -> None:
@@ -112,6 +115,13 @@ class HxAdmin:
                 f"Unsupported default locale {default_locale!r}; use {SUPPORTED_LOCALES}"
             )
         self._locale_resolver = locale_resolver
+        if (saved_views_table is None) != (saved_view_owner is None):
+            raise ValueError("saved_views_table and saved_view_owner must be configured together")
+        self._saved_views = (
+            SavedViews(saved_views_table, saved_view_owner)
+            if saved_views_table is not None and saved_view_owner is not None
+            else None
+        )
         if (audit_table is None) != (audit_actor is None):
             raise ValueError("audit_table and audit_actor must be configured together")
         self._audit = (
@@ -508,6 +518,8 @@ class HxAdmin:
         if context:
             full_context.update(context)
         response = self._render_template(request, template, full_context, status_code=status_code)
+        if full_context.get("saved_views") is not None:
+            response.headers["Cache-Control"] = "private, no-store"
         if consume:
             response.delete_cookie(
                 FLASH_COOKIE, path=self.url(request, "/"), httponly=True, samesite="lax"

@@ -21,7 +21,7 @@ Listing `"xlsx"` without it installed raises `ImportError` when the view is regi
 
 The export button downloads the enabled format directly. When both CSV and XLSX are enabled, the main button downloads CSV and the chevron opens a menu with both formats.
 
-**Export all matching** includes every row matching the current search and filters, in the current sort order, across all pages. When you check rows, the toolbar switches to **Export selected**, which downloads only those rows. The `export_max_rows` limit applies to **Export all matching**. Rows always come through `get_query`.
+**Export all matching** includes every row matching the current search and filters, in the current sort order, across all pages. This includes filters and sort applied by the active [list preset or personal saved view](lists.md#named-list-presets). When you check rows, the toolbar switches to **Export selected**, which downloads only those rows. The `export_max_rows` limit applies to **Export all matching**. Rows always come through `get_query`.
 
 When more rows match the search and filters than `export_max_rows`, no file is produced: the browser returns to the list with a warning toast.
 

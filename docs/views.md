@@ -87,6 +87,7 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 |---|---|---|
 | `list_columns` | all columns | Columns and relations shown in the list |
 | `list_editable` | `()` | Writable scalar columns [editable from the list page](lists.md#inline-editing) |
+| `list_presets` / `default_list_preset` | `()` / `None` | [Named list presets](lists.md#named-list-presets) and the optional default key |
 | `list_relation_links` | `()` | To-one relationships in `list_columns` that link to their related records |
 | `detail_columns` | all columns and relations | Fields on the detail page |
 | `related_create` | `()` | One-to-many detail tabs that can create child records |
