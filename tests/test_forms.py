@@ -3,15 +3,16 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
-from sqlalchemy import Select, select
+from pydantic import BaseModel, ValidationError, model_validator
+from sqlalchemy import Column, MetaData, Select, SmallInteger, String, Table, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData
 from starlette.requests import Request
 
-from hxadmin import HxAdmin
+from hxadmin import ExtraField, FormWidget, HxAdmin
 from hxadmin.fields import Field
 from hxadmin.forms import apply, build_schema, initial_values, parse_form, relabel, validate
+from hxadmin.i18n import use_locale
 from hxadmin.views import ModelView
 from tests.conftest import AppFactory, Post, PostStatus, Tag, User, allow_all
 
@@ -180,6 +181,62 @@ def test_validate_success_strips_strings() -> None:
     )
     assert not errors
     assert values["title"] == "Hi"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        (Field("code", "str"), "TOOLONG", "Saisissez au maximum 5 caractères."),
+        (Field("count", "int"), "-32769", "Saisissez une valeur supérieure ou égale à -32768."),
+        (Field("count", "int"), "32768", "Saisissez une valeur inférieure ou égale à 32767."),
+        (Field("count", "int"), "1.5", "Saisissez un nombre entier valide."),
+        (Field("price", "decimal"), "invalid", "Saisissez un nombre valide."),
+        (Field("day", "date"), "2026-02-30", "Saisissez une date valide."),
+        (Field("timestamp", "datetime"), "tomorrow", "Saisissez une date et une heure valides."),
+        (Field("closing", "time"), "25:00", "Saisissez une heure valide."),
+        (Field("payload", "json"), '{"key":', "Saisissez du JSON valide."),
+        (Field("token", "uuid"), "user-42", "Saisissez un UUID valide."),
+        (
+            Field("state", "enum", choices=(("draft", "Draft"), ("published", "Published"))),
+            "deleted",
+            "Choisissez une option valide.",
+        ),
+        (ExtraField("accept", "bool", required=True), False, "Ce champ est obligatoire."),
+    ],
+)
+def test_french_validation_errors_match_the_field_and_column(
+    field: Field | ExtraField, value: str | bool, message: str
+) -> None:
+    table = Table("settings", MetaData(), Column("code", String(5)), Column("count", SmallInteger))
+    with use_locale("fr"):
+        values, errors = validate(build_schema(table, (field,)), {field.name: value})
+    assert values == {}
+    assert errors.fields == {field.name: message}
+
+
+def test_missing_required_widget_has_localized_error() -> None:
+    field = ExtraField("units", "int", required=True, widget=FormWidget("units.html", parse=int))
+    raw = parse_form((field,), FormData(), created=True)
+    with use_locale("fr"):
+        _, errors = validate(build_schema(Post, (field,)), raw)
+    assert errors.fields == {"units": "Ce champ est obligatoire."}
+
+
+def test_model_level_validation_reports_an_error_on_the_form() -> None:
+    class DateRange(BaseModel):
+        start: int
+        end: int
+
+        @model_validator(mode="after")
+        def check_order(self) -> "DateRange":
+            if self.start > self.end:
+                raise ValueError("The end must follow the start.")
+            return self
+
+    values, errors = validate(DateRange, {"start": 5, "end": 1})
+    assert values == {}
+    assert errors.fields == {}
+    assert errors.form == "Value error, The end must follow the start."
 
 
 @pytest.mark.anyio

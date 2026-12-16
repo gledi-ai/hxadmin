@@ -153,9 +153,12 @@ def core_admin(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
         import_update_columns = ("stock",)
 
         def get_query(self, request: Request) -> Select[Any]:
-            return select(self.table, self.table.c.account.label("warehouse")).where(
+            stmt = select(self.table, self.table.c.account.label("warehouse")).where(
                 self.table.c.account == request.state.hxadmin_user.account
             )
+            if hidden := request.headers.get("X-Exclude-Name"):
+                stmt = stmt.where(self.table.c.name != hidden)
+            return stmt
 
         def map_row(self, row: Mapping[str, Any]) -> Product:
             return Product(
@@ -442,6 +445,37 @@ def test_core_upload_rolls_back_stored_file_and_runs_save_hook(
     assert removed.status_code == 303
     assert client.get(download).status_code == 404
     assert not list((database.parent / "uploads").glob("*/*"))
+
+
+def test_core_writes_that_leave_the_query_scope_roll_back(
+    core_admin: tuple[TestClient, Path],
+) -> None:
+    client, _ = core_admin
+    hidden = {"X-Exclude-Name": "Hidden"}
+    created = client.post(
+        "/admin/products/new", data={"name": "Hidden", "stock": "10"}, headers=hidden
+    )
+    assert created.status_code == 403
+    edit = "/admin/products/1/edit"
+    form = client.get(edit, headers=hidden)
+    saved = client.post(
+        edit,
+        data={"name": "Hidden", "stock": "10", "_hx_edit_baseline": baseline(form.text)},
+        headers=hidden,
+    )
+    assert saved.status_code == 404
+    assert "Apples" in client.get("/admin/products/1").text
+
+    pending = b64encode(b"name,stock\nPineapples,5\nHidden,10\n").decode()
+    imported = client.post(
+        "/admin/products/_import/confirm", headers=hidden, files={"csv": (None, pending)}
+    )
+    assert imported.status_code == 422
+    assert "No accessible record matches this row" in imported.text
+    csv_export = client.get("/admin/products/_export/csv").content.decode("utf-8-sig")
+    assert "APPLES" in csv_export
+    assert "HIDDEN" not in csv_export
+    assert "PINEAPPLES" not in csv_export
 
 
 def test_core_composite_key_round_trips_through_record_routes(

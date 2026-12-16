@@ -1,12 +1,13 @@
 import logging
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
-from fastapi import FastAPI, status
+from fastapi import Depends, FastAPI, status
 from fastapi.testclient import TestClient
-from sqlalchemy import Select, event, select
+from sqlalchemy import Select, event, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from hxadmin import HxAdmin, ModelView
@@ -139,6 +140,38 @@ def test_broken_view_does_not_break_the_dashboard(
     assert card_count(response.text, "/admin/user/") == "2"
     assert re.search(r'href="/admin/post/".*?tabular-nums">—</div>', response.text, re.S)
     assert "Broken" in caplog.text
+
+
+def test_dashboard_recovers_from_database_errors_with_an_orm_user(
+    factory: AppFactory, make_client: MakeClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = factory.app(seed=seed)
+
+    async def auth(session: Annotated[AsyncSession, Depends(factory.get_session)]) -> User:
+        user = await session.get(User, 1)
+        assert user is not None
+        return user
+
+    admin = HxAdmin(app, session=factory.get_session, auth=auth)
+
+    @admin.register
+    class PostsOnly(ModelView[Post]):
+        model = Post
+
+        def get_query(self, request: Request) -> Select[Post]:
+            stmt = super().get_query(request)
+            if "X-Count-Fails" in request.headers:
+                return stmt.where(func.unavailable_dashboard_function(Post.id) == 1)
+            return stmt
+
+    with make_client(app) as client:
+        degraded = client.get("/admin/", headers={"X-Count-Fails": "1"})
+        assert degraded.status_code == 200
+        assert "ada@x.io" in degraded.text
+        assert re.search(r'href="/admin/post/".*?tabular-nums">—</div>', degraded.text, re.S)
+        assert "Dashboard: counting rows failed" in caplog.text
+        recovered = client.get("/admin/")
+        assert card_count(recovered.text, "/admin/post/") == "1"
 
 
 def test_single_model_categories_join_the_unheaded_grid(

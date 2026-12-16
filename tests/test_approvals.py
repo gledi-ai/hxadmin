@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
 from threading import Barrier
 
@@ -14,6 +15,7 @@ from hxadmin import (
     FormError,
     HxAdmin,
     ModelView,
+    RecordOperation,
     WriteProposal,
     define_approval_table,
     define_audit_table,
@@ -70,6 +72,14 @@ def approval_client(
         import_match_fields = ("id",)
         import_update_columns = ("status", "title")
 
+        def is_accessible(self, request: Request) -> bool:
+            return "X-Deny-View" not in request.headers
+
+        def is_record_operation_allowed(
+            self, request: Request, operation: RecordOperation, obj: Post
+        ) -> bool:
+            return operation != "edit" or "X-Deny-Record" not in request.headers
+
         def get_query(self, request: Request) -> Select[Post]:
             stmt = super().get_query(request)
             return stmt.where(Post.id < 0) if request.headers.get("X-Out-Of-Scope") else stmt
@@ -80,6 +90,8 @@ def approval_client(
         def validate_write(
             self, request: Request, obj: Post | None, proposal: WriteProposal
         ) -> None:
+            if request.headers.get("X-Block-Form"):
+                raise FormError("The publication window has closed.")
             if (
                 request.headers.get("X-Block")
                 and proposal.values.get("status") is PostStatus.published
@@ -208,6 +220,66 @@ def test_validation_and_failed_application_leave_request_pending(
     assert "Pending" in client.get(review, headers=REVIEWER).text
     assert "No changes recorded" in client.get("/admin/post/_history/1").text
     assert publish(client, review) == 303
+
+
+def test_approval_requests_respect_record_permissions_and_reject_no_op_changes(
+    approval_client: TestClient,
+) -> None:
+    client = approval_client
+    assert client.get("/admin/user/_approvals/queue").status_code == 404
+    assert client.get(QUEUE, headers={"X-Deny-View": "1"}).status_code == 403
+    denied = {"X-Deny-Record": "1", **REQUESTER}
+    assert client.get(REQUEST, headers=denied).status_code == 403
+    token = baseline(client)
+    no_change = client.post(
+        REQUEST, data={"status": "draft", "_reason": "Review", "_baseline": token}
+    )
+    assert no_change.status_code == 422
+    assert "Change at least one value" in no_change.text
+    rejected = client.post(
+        REQUEST,
+        data={"status": "published", "_reason": "Review", "_baseline": token},
+        headers={"X-Block-Form": "1"},
+    )
+    assert rejected.status_code == 422
+    assert "The publication window has closed." in rejected.text
+    assert "No pending requests" in client.get(QUEUE).text
+    submitted = submit(client)
+    assert client.get(submitted, headers=denied).status_code == 403
+    queue = client.get(QUEUE, headers=denied)
+    assert "No pending requests" in queue.text
+    assert submitted not in queue.text
+
+
+def test_approval_history_paginates_and_preserves_the_status_filter(
+    approval_client: TestClient,
+) -> None:
+    client = approval_client
+    token = baseline(client)
+    reviews = []
+    for i in range(26):
+        request = client.post(
+            REQUEST,
+            data={"status": "published", "_reason": f"Review {i + 1}", "_baseline": token},
+            headers=REQUESTER,
+            follow_redirects=False,
+        )
+        assert request.status_code == 303
+        reviews.append(request.headers["location"])
+    response = client.post(f"{reviews[0]}/rejected", headers=REVIEWER, follow_redirects=False)
+    assert response.status_code == 303
+    pending = client.get(QUEUE, headers=REVIEWER)
+    assert f'href="{reviews[0]}"' not in pending.text
+    assert "Older requests" not in pending.text
+
+    history = client.get(f"{QUEUE}?all_requests=1", headers=REVIEWER)
+    assert f'href="{reviews[-1]}"' in history.text
+    older = re.search(r'href="([^"]*before=[^"]+)"', history.text)
+    assert older is not None
+    final_page = client.get(unescape(older[1]), headers=REVIEWER)
+    assert f'href="{reviews[0]}"' in final_page.text
+    assert "Rejected" in final_page.text
+    assert "Older requests" not in final_page.text
 
 
 def test_stale_forms_and_stale_requests_require_a_fresh_review(approval_client: TestClient) -> None:

@@ -91,6 +91,20 @@ def build(factory: AppFactory, audit_table: Table) -> FastAPI:
             await session.commit()
             return ActionResult.message("Committed")
 
+        @action("remove_target", audit=True)
+        async def remove_target(
+            self, request: Request, session: AsyncSession, obj: Post
+        ) -> ActionResult:
+            await session.delete(obj)
+            return ActionResult.message("Removed")
+
+        @action("change_key", audit=True)
+        async def change_key(
+            self, request: Request, session: AsyncSession, obj: Post
+        ) -> ActionResult:
+            obj.id = 10
+            return ActionResult.message("Moved")
+
     return app
 
 
@@ -308,3 +322,21 @@ def test_audited_action_rejects_early_commit_and_rolls_back(
         assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
         assert "<title>Hello" in client.get("/admin/post/1").text
         assert "No changes recorded" in client.get("/admin/post/_history/1").text
+
+
+@pytest.mark.parametrize("operation", ["remove_target", "change_key"])
+def test_audited_action_leaves_record_and_history_intact_when_identity_changes(
+    factory: AppFactory, audit_table: Table, operation: str
+) -> None:
+    with TestClient(build(factory, audit_table)) as client:
+        assert (
+            client.post("/admin/post/new", data=POST_DATA, follow_redirects=False).status_code
+            == 303
+        )
+        result = client.post(f"/admin/post/2/action/{operation}", headers={"HX-Request": "true"})
+        assert result.status_code == 500
+        assert "<title>New" in client.get("/admin/post/2").text
+        assert client.get("/admin/post/10").status_code == 404
+        history = client.get("/admin/post/_history/2").text
+        assert "<strong>Created</strong>" in history
+        assert "<strong>Updated</strong>" not in history
