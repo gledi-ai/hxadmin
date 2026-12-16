@@ -88,16 +88,34 @@
 {{ menu_item(gettext("Delete"), icon="trash-2", tone="danger", attrs={"@click": "close(true); $dispatch('confirm', Object.assign(" ~ payload|tojson|forceescape ~ ", {submit: () => " ~ submit ~ "}))"}) }}
 {%- endmacro %}
 
-{% macro bulk_bar(view, oob=False) -%}
+{% macro bulk_bar(view, result, oob=False) -%}
 {%- set bulk_actions = view.permitted_actions(request, bulk=True) -%}
+{%- set matching_actions = bulk_actions|selectattr('all_matching')|list -%}
 {%- set export_formats = view.permitted_export_formats(request) -%}
 <div id="list-bulk-actions"{% if oob %} hx-swap-oob="true"{% endif %} x-show="count > 0" x-cloak
      class="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm max-sm:order-last max-sm:basis-full">
   {%- if bulk_actions or export_formats %}
-  <span class="mr-1 font-medium" role="status" x-text="{{ gettext('{count} selected')|tojson|forceescape }}.replace('{count}', count)"></span>
-  {%- for action in bulk_actions %}{{ action_button(view, action, none, 'list', button_classes('secondary', 'sm')) }}{% endfor %}
-  {{ export_control(export_formats, admin.url(request, '/' ~ view.identity ~ '/_export/')) }}
-  {{ button(gettext('Clear selection'), 'ghost', 'sm', attrs={'@click': "document.querySelectorAll('input[form=bulk][name=pks]:checked').forEach(function (c) { c.checked = false; c.dispatchEvent(new Event('change', {bubbles: true})); })"}) }}
+  <span class="mr-1 font-medium" role="status" x-text="{{ gettext('{count} selected')|tojson|forceescape }}.replace('{count}', allMatching ? {{ result.total }} : count)"></span>
+  {%- if matching_actions %}
+    {%- if result.pages > 1 %}
+      {{ button(gettext('Select all %(count)s matching rows', count=result.total), 'ghost', 'sm', attrs={'x-show': '!allMatching && count === total', '@click': 'selectMatching()'}) }}
+    {%- endif %}
+    {%- for action in matching_actions %}
+      {%- set url = admin.url(request, '/' ~ view.identity ~ '/action/' ~ action.name) -%}
+      {%- set question = gettext('Run %(action)s on all %(count)s matching rows?', action=action.label, count=result.total) -%}
+      <button type="button" x-show="allMatching" class="{{ button_classes('secondary', 'sm') }}"
+              hx-post="{{ url }}" hx-target="#list"
+              hx-vals="{{ {'_all_matching': '1', '_list': result.params.qs()}|tojson|forceescape }}"
+              hx-confirm="{{ question }}{% if action.confirm %} {{ action.confirm }}{% endif %}">
+        {% if action.icon %}{{ icon(action.icon, 'size-4 shrink-0') }}{% endif %}{{ action.label }}
+      </button>
+    {%- endfor %}
+  {%- endif %}
+  <span class="contents" x-show="!allMatching">
+    {%- for action in bulk_actions %}{{ action_button(view, action, none, 'list', button_classes('secondary', 'sm')) }}{% endfor %}
+    {{ export_control(export_formats, admin.url(request, '/' ~ view.identity ~ '/_export/')) }}
+  </span>
+  {{ button(gettext('Clear selection'), 'ghost', 'sm', attrs={'@click': 'clear()'}) }}
   {%- endif %}
 </div>
 {%- endmacro %}

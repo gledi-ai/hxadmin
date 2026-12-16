@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any, cast
@@ -26,7 +26,7 @@ from starlette.requests import Request
 from hxadmin.deps import Database
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
-from hxadmin.pk import fetch_by_pks
+from hxadmin.pk import _pk_keys, fetch_by_pks, table_pk_string
 from hxadmin.tables import TableView
 from hxadmin.views import ModelView, SortDir
 
@@ -255,6 +255,31 @@ async def view_rows_by_key(
     rows = await view_rows(session, view, stmt.where(or_(*clauses)))
     by_key = {view.pk_of(row): row for row in rows}
     return [by_key[key] for key in keys if key in by_key]
+
+
+async def iter_view_keys(
+    session: Database, view: ModelView[Any], stmt: Select[Any], batch_size: int
+) -> AsyncGenerator[str]:
+    """Stream distinct primary keys from the same statement that defines list membership."""
+    source = view._source
+    names, columns = zip(*_pk_keys(source), strict=True)
+    scoped = stmt.subquery()
+    projected = []
+    for column in columns:
+        key = scoped.corresponding_column(column)
+        if key is None:
+            raise ValueError("get_query must select all primary key columns")
+        projected.append(key)
+    keys = select(*projected).distinct().order_by(*projected)
+    result = await session.stream(keys.execution_options(yield_per=batch_size))
+    try:
+        async for row in result:
+            if isinstance(source, Table):
+                yield table_pk_string(source, dict(zip(names, row, strict=True)))
+            else:
+                yield ";".join(str(value) for value in row)
+    finally:
+        await result.close()
 
 
 async def run_list(

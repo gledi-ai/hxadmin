@@ -143,6 +143,14 @@ msgstr "Effacer"
 msgid "Clear selection"
 msgstr "Effacer la sélection"
 
+#, python-format
+msgid "Select all %(count)s matching rows"
+msgstr "Sélectionner les %(count)s lignes correspondantes"
+
+#, python-format
+msgid "Run %(action)s on all %(count)s matching rows?"
+msgstr "Exécuter « %(action)s » sur les %(count)s lignes correspondantes ?"
+
 msgid "Close"
 msgstr "Fermer"
 

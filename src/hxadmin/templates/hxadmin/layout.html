@@ -348,6 +348,8 @@
         return {
           count: 0,
           total: 0,
+          matchingScope: null,
+          get allMatching() { return this.matchingScope !== null; },
           wide: window.matchMedia("(min-width: 640px)").matches,
           init: function () {
             var self = this;
@@ -355,12 +357,15 @@
             window.matchMedia("(min-width: 640px)").addEventListener("change", function (evt) {
               self.wide = evt.matches;
             });
-            document.addEventListener("htmx:after:swap", function () { self.refresh(); });
+            document.addEventListener("htmx:after:swap", function () {
+              self.restoreMatching();
+            });
             // Card and table checkboxes are two DOM nodes for one row; mirror one onto the
             // other so exactly one (the enabled, visible one) is ever submitted.
             document.addEventListener("change", function (evt) {
               var el = evt.target;
               if (!el.matches || !el.matches("input[form=bulk][name=pks]")) return;
+              self.matchingScope = null;
               var twinId = el.id.indexOf("pk-desktop-") === 0
                 ? el.id.replace("pk-desktop-", "pk-mobile-")
                 : el.id.replace("pk-mobile-", "pk-desktop-");
@@ -369,9 +374,32 @@
               self.refresh();
             });
           },
+          selectMatching: function () {
+            this.matchingScope = document.getElementById("bulk").dataset.matchingScope;
+          },
+          restoreMatching: function () {
+            var form = document.getElementById("bulk");
+            if (!form || form.hasAttribute("data-reset-bulk") || form.dataset.matchingScope !== this.matchingScope) {
+              this.matchingScope = null;
+              if (form) form.removeAttribute("data-reset-bulk");
+            } else {
+              document.querySelectorAll("input[form=bulk][name=pks]").forEach(function (input) {
+                input.checked = true;
+              });
+            }
+            this.refresh();
+          },
           refresh: function () {
             this.count = document.querySelectorAll("input[form=bulk][name=pks]:checked:not(:disabled)").length;
             this.total = document.querySelectorAll("input[form=bulk][name=pks]:not(:disabled)").length;
+            if (!this.count) this.matchingScope = null;
+          },
+          clear: function () {
+            this.matchingScope = null;
+            document.querySelectorAll("input[form=bulk][name=pks]:checked").forEach(function (input) {
+              input.checked = false;
+            });
+            this.refresh();
           },
         };
       });

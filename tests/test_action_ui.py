@@ -10,6 +10,7 @@ from hxadmin import ActionResult, HxAdmin, ModelView, action
 from hxadmin.icons import icon
 from tests.conftest import AppFactory, Group, User, allow_all
 from tests.html import tag
+from tests.js import needs_node, run_layout_js
 from tests.test_action_routes import UserView, seed_users
 
 type MakeClient = Callable[[FastAPI], TestClient]
@@ -115,6 +116,47 @@ def test_layout_bridges_htmx_confirm_into_the_modal(
     assert 'x-show="confirm"' in html
     assert 'Alpine.data("bulk"' in html
     assert "@confirm.window" in html
+
+
+@needs_node
+def test_all_matching_selection_survives_paging_and_resets_with_scope(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    with make_client(build(factory)) as client:
+        html = client.get("/admin/user/").text
+    states = run_layout_js(
+        html,
+        """
+window.matchMedia = () => ({matches: true, addEventListener() {}});
+let row = {checked: true};
+let reset = false;
+document.elements.bulk = {
+  dataset: {matchingScope: "q=staff"},
+  hasAttribute: () => reset,
+  removeAttribute() { reset = false; },
+};
+document.querySelectorAll = (selector) =>
+  !selector.includes(":checked") || row.checked ? [row] : [];
+const bulk = factories.bulk();
+const swapped = () => fire("htmx:after:swap", {detail: {ctx: {}}});
+bulk.init();
+bulk.selectMatching();
+row = {checked: false};
+swapped();
+const afterPaging = [bulk.allMatching, row.checked];
+document.elements.bulk.dataset.matchingScope = "q=admin";
+row = {checked: false};
+swapped();
+const afterSearching = [bulk.allMatching, row.checked];
+row.checked = true;
+bulk.selectMatching();
+row = {checked: false};
+reset = true;
+swapped();
+console.log(JSON.stringify([afterPaging, afterSearching, [bulk.allMatching, row.checked]]));
+""",
+    )
+    assert states == [[True, True], [False, False], [False, False]]
 
 
 def test_row_controls_stay_visible_without_hover(

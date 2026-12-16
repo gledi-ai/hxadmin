@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, ClassVar
@@ -242,15 +242,19 @@ class TaskView(DemoPermissions, ModelView[Task]):
         "mark_done",
         label="Mark done",
         bulk=True,
+        all_matching=True,
         confirm="Mark the selected tasks as done?",
         audit=True,
     )
     async def mark_done(
-        self, request: Request, session: AsyncSession, objs: Sequence[Task]
+        self, request: Request, session: AsyncSession, batches: AsyncIterator[Sequence[Task]]
     ) -> ActionResult:
-        for task in objs:
-            task.status = TaskStatus.done
-        return ActionResult.message(f"{len(objs)} task(s) marked done.")
+        count = 0
+        async for batch in batches:
+            for task in batch:
+                task.status = TaskStatus.done
+            count += len(batch)
+        return ActionResult.message(f"{count} task(s) marked done.")
 
     @action("raise_priority", label="Raise priority", icon="arrow-up", audit=True)
     async def raise_priority(

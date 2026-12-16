@@ -29,6 +29,7 @@ class Action:
     method: ActionMethod
     icon: str | None = _DEFAULT_ICON
     audit: bool = False
+    all_matching: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +67,12 @@ def action[F: ActionHandler](
     method: ActionMethod = "POST",
     icon: str | None = _DEFAULT_ICON,
     audit: bool = False,
+    all_matching: bool = False,
 ) -> Callable[[F], F]:
     """Declare a `ModelView` coroutine method as a row action, or a bulk action with `bulk=True`.
 
     Row handlers receive `(request, session, obj)`, bulk handlers `(request, session, objs)`.
+    With `all_matching=True`, a bulk POST handler receives an async iterator of batches.
     POST actions run over htmx; `method="GET"` actions are plain links / form submits so a
     returned download reaches the browser.
     """
@@ -79,9 +82,18 @@ def action[F: ActionHandler](
         raise ValueError(f"Action {name!r}: method must be 'GET' or 'POST', not {method!r}")
     if audit and method != "POST":
         raise ValueError(f"Action {name!r}: only POST actions can be audited")
+    if all_matching and (not bulk or method != "POST"):
+        raise ValueError(f"Action {name!r}: all_matching requires a bulk POST action")
     check_icon(icon)
     spec = Action(
-        name, label or label_for(name.replace("-", "_")), bulk, confirm, method, icon, audit
+        name,
+        label or label_for(name.replace("-", "_")),
+        bulk,
+        confirm,
+        method,
+        icon,
+        audit,
+        all_matching,
     )
 
     def decorate(func: F) -> F:

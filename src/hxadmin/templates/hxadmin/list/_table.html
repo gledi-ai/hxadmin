@@ -19,7 +19,9 @@
 {% set params = result.params %}
 {% set hx = 'hx-target="closest .hx-list"' ~ (' hx-push-url="true"' if push_url else '') %}
 {% set export_formats = view.permitted_export_formats(request) if push_url else () %}
-{% set selectable = push_url and (view.permitted_actions(request, bulk=True) or export_formats) %}
+{% set bulk_actions = view.permitted_actions(request, bulk=True) if push_url else () %}
+{% set selectable = bulk_actions or export_formats %}
+{% set matching_enabled = bulk_actions|selectattr('all_matching')|list %}
 {% set row_actions_by_pk = row_actions_by_pk|default({}) %}
 {% set can_edit = view.allows_operation(request, 'edit') %}
 {% set editable = view.list_edit_fields if push_url and can_edit else {} %}
@@ -35,7 +37,7 @@
 {{ m.filter_reset(params.filters, oob=True) }}
 {{ m.list_count(result.total, oob=True) }}
 {% if view.export_formats %}{{ m.export_control(export_formats, base_url ~ '_export/', params.qs(page=none, size=none), oob=True) }}{% endif %}
-{{ m.bulk_bar(view, oob=True) }}
+{{ m.bulk_bar(view, result, oob=True) }}
 {% endif %}
 {% if push_url %}
 <div id="list-state">
@@ -48,7 +50,9 @@
   <input type="hidden" name="size" value="{{ params.size }}">
 </div>
 {% endif %}
-{% if selectable and result.total %}<form id="bulk"></form>{% endif %}
+{% if selectable and result.total %}
+<form id="bulk"{% if matching_enabled %} data-matching-scope="{{ params.qs(sort=none, dir=none, page=none, size=none) }}"{% if reset_bulk_selection|default(false) %} data-reset-bulk{% endif %}{% endif %}></form>
+{% endif %}
 {% if result.total == 0 %}
 {% set filtered = params.q or params.filters %}
 {% if filtered %}

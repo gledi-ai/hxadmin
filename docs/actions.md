@@ -75,9 +75,40 @@ For actions with `audit=True`, leave the commit to hxadmin so updates and their 
 
 Row actions (the default) receive one object. They appear in each list row's `⋯` menu and on the detail page: as buttons when a view has at most two and none has `confirm`, otherwise in the detail `⋯` menu.
 
-Bulk actions (`bulk=True`) receive the checked rows and appear in the floating bar at the bottom of the viewport once rows are selected (see [Bulk actions](lists.md#bulk-actions)). Only rows on the current page can be checked, so a bulk action gets at most one page of rows. The rows are loaded through `get_query`; checked rows that are no longer in it (deleted meanwhile, or out of the user's scope) are left out. When none is left, the handler is not called and a "No rows selected." warning shows instead.
+Bulk actions (`bulk=True`) appear in the selection toolbar once rows are checked (see [Bulk actions](lists.md#bulk-actions)). A standard bulk action receives only checked rows on the current page. Rows are loaded through `get_query`. Checked rows that were deleted or left the user's scope are skipped. If none remain, hxadmin shows "No rows selected." without calling the handler.
 
 `confirm` opens the shared confirmation dialog with that text before the action runs.
+
+### Actions across all matching pages
+
+Use `all_matching=True` on a bulk POST action to offer **Select all matching rows**. The handler runs once and receives an async iterator of batches for both individually checked rows and all-matching selections.
+
+```python
+from collections.abc import AsyncIterator, Sequence
+
+from hxadmin import ActionResult, ModelView, action
+
+
+class UserView(ModelView[User]):
+    model = User
+    list_filters = ("active",)
+
+    @action("deactivate", bulk=True, all_matching=True)
+    async def deactivate(
+        self, request: Request, session: AsyncSession, batches: AsyncIterator[Sequence[User]]
+    ) -> ActionResult:
+        changed = 0
+        async for batch in batches:
+            for user in batch:
+                if user.active and user.id != request.state.hxadmin_user.id:
+                    user.active = False
+                    changed += 1
+        return ActionResult.message(f"Deactivated {changed} users.")
+```
+
+hxadmin captures the primary keys matching the operator's search, filters, and preset at submission. It checks record permissions before invoking the handler, then checks scope and permissions again as each batch is loaded. Records that leave the view's scope before loading are skipped. Selection order for all matching rows is unspecified.
+
+Consume the iterator through to completion and leave transaction control to hxadmin. Process each batch as it arrives to keep memory use bounded. A failure rolls back database changes across batches. With `audit=True`, history is written in the same transaction as the changes. Table views receive batches of their mapped row objects and use the request's connection.
 
 ## Results
 

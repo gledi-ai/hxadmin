@@ -1,6 +1,6 @@
 import re
 from base64 import b64encode
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
@@ -211,6 +211,15 @@ def core_admin(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
             )
             return ActionResult.message("Restocked")
 
+        @action("restock-matching", bulk=True, audit=True, all_matching=True)
+        async def restock_matching(
+            self, request: Request, conn: AsyncConnection, batches: AsyncIterator[Sequence[Product]]
+        ) -> ActionResult:
+            async for batch in batches:
+                for product in batch:
+                    await self.restock(request, conn, product)
+            return ActionResult.message("Restocked matching products")
+
     @admin.register
     class Labels(TableView):
         table = labels
@@ -339,6 +348,28 @@ def test_core_list_edit_and_action_audit(core_admin: tuple[TestClient, Path]) ->
     assert history.status_code == 200
     assert "Restock" in history.text or "restock" in history.text
     assert "Ada" in history.text
+
+
+def test_core_matching_action_audits_only_authorized_matches(
+    core_admin: tuple[TestClient, Path],
+) -> None:
+    client, database = core_admin
+    response = client.post(
+        "/admin/products/action/restock-matching",
+        data={"_all_matching": "1", "_list": "f.stock.min=5"},
+        headers={"HX-Request": "true"},
+    )
+    assert response.status_code == 200
+    assert "Restocked matching products" in response.headers["HX-Trigger"]
+    with closing(connect(database)) as conn:
+        assert conn.execute("select stock from products order by product_id").fetchall() == [
+            (3,),
+            (8,),
+            (12,),
+        ]
+    history = client.get("/admin/products/_history/2").text
+    assert "<strong>Restock matching</strong>" in history
+    assert "No changes recorded" in client.get("/admin/products/_history/1").text
 
 
 def test_core_approvals_use_persisted_values(core_admin: tuple[TestClient, Path]) -> None:

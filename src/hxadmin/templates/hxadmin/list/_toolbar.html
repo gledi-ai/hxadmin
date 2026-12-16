@@ -18,5 +18,5 @@
   {% if view.export_formats %}
   <div class="ml-auto flex" x-show="count === 0">{{ m.export_control(view.permitted_export_formats(request), base_url ~ '_export/', params.qs(page=none, size=none)) }}</div>
   {% endif %}
-  {{ m.bulk_bar(view) }}
+  {{ m.bulk_bar(view, result) }}
 </form>

@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-from hxadmin import ActionResult, HxAdmin, ModelView, action
+from hxadmin import ActionResult, HxAdmin, ListPreset, ModelView, action
 from hxadmin.toasts import FLASH_COOKIE, TOAST_EVENT
 from tests.conftest import AppFactory, User, allow_all
 from tests.html import h1_texts
@@ -158,6 +158,98 @@ def test_bulk_action_updates_selected_rows(factory: AppFactory, make_client: Mak
     assert toast_of(response)["message"] == "Deactivated 2"
     assert 'id="list-state"' in response.text
     assert not still_active
+
+
+def test_bulk_action_selects_all_matching_pages(
+    factory: AppFactory, make_client: MakeClient
+) -> None:
+    class Matching(UserView):
+        page_size = 1
+        page_size_options = (1,)
+        list_filters = ("active",)
+        list_presets = (ListPreset("inactive", "Inactive", filters={"active": "false"}),)
+
+        @action("close", bulk=True, all_matching=True)
+        async def close(
+            self, request: Request, session: AsyncSession, batches: AsyncIterator[Sequence[User]]
+        ) -> ActionResult:
+            count = 0
+            async for batch in batches:
+                for user in batch:
+                    user.email = "closed-" + user.email
+                    count += 1
+            return ActionResult.message(f"Closed {count}")
+
+    with make_client(build(factory, Matching)) as client:
+        page = client.get("/admin/user/?q=x.io&preset=inactive")
+        response = client.post(
+            "/admin/user/action/close",
+            data={"_all_matching": "1", "_list": "q=x.io&preset=inactive&page=2"},
+            headers=HX,
+        )
+        users = [client.get(f"/admin/user/{pk}").text for pk in (1, 2, 3)]
+
+    assert "Select all 2 matching rows" in page.text
+    assert response.status_code == status.HTTP_200_OK
+    assert toast_of(response)["message"] == "Closed 2"
+    assert "closed-ada@x.io" not in users[0]
+    assert "closed-bob@x.io" in users[1]
+    assert "closed-cy@x.io" in users[2]
+
+
+@pytest.mark.parametrize(("outcome", "code"), [("ok", 200), ("deny", 403), ("fail", 500)])
+def test_bulk_matching_batches_preserve_scope_and_are_atomic(
+    factory: AppFactory, make_client: MakeClient, outcome: str, code: int
+) -> None:
+    async def seed_many(session: AsyncSession) -> None:
+        session.add_all(User(email=f"staff-{index}@x.io") for index in range(1, 207))
+        session.add(User(email="outside@example.org"))
+
+    calls: list[int] = []
+    app = factory.app(seed=seed_many)
+    admin = HxAdmin(app, session=factory.get_session, auth=allow_all)
+
+    @admin.register
+    class Matching(UserView):
+        list_filters = ("active",)
+
+        def get_query(self, request: Request) -> Select[User]:
+            return super().get_query(request).where(User.id != 205)
+
+        def is_record_action_allowed(self, request: Request, name: str, obj: User) -> bool:
+            return not (outcome == "deny" and obj.id == 206)
+
+        @action("close", bulk=True, all_matching=True)
+        async def close(
+            self, request: Request, session: AsyncSession, batches: AsyncIterator[Sequence[User]]
+        ) -> ActionResult:
+            async for batch in batches:
+                calls.append(len(batch))
+                for user in batch:
+                    user.active = False
+                if outcome == "fail" and len(calls) == 2:
+                    raise RuntimeError("Interrupted")
+            return ActionResult.message(f"Closed {sum(calls)}")
+
+    with make_client(app) as client:
+        response = client.post(
+            "/admin/user/action/close",
+            data={"_all_matching": "1", "_list": "q=staff&f.active=true"},
+            headers=HX,
+        )
+        assert response.status_code == code
+        assert is_active(client, 1) == (outcome != "ok")
+        assert is_active(client, 206) == (outcome != "ok")
+        assert is_active(client, 207)
+        assert "staff-205@x.io" not in client.get("/admin/user/?q=staff-205").text
+
+    if outcome == "ok":
+        assert sum(calls) == 205
+        assert len(calls) > 1
+    elif outcome == "deny":
+        assert calls == []
+    else:
+        assert len(calls) == 2
 
 
 def test_bulk_action_is_scoped_by_get_query(factory: AppFactory, make_client: MakeClient) -> None:

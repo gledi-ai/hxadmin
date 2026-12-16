@@ -1,10 +1,13 @@
+import json
 import logging
 from base64 import b64encode
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from itertools import batched
+from tempfile import TemporaryFile
+from typing import TYPE_CHECKING, Annotated, Any, TextIO, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from anyio import CancelScope
@@ -84,6 +87,7 @@ from hxadmin.query import (
     apply_search,
     count_rows,
     fetch_one,
+    iter_view_keys,
     list_statement,
     parse_list_params,
     run_list,
@@ -106,6 +110,7 @@ logger = logging.getLogger("hxadmin")
 
 LOOKUP_LIMIT = 20
 LOOKUP_SCAN_MAX = 2000
+BULK_BATCH_SIZE = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,32 +393,26 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     async def _action_input(request: Request) -> FormData | QueryParams:
         return await request.form() if request.method == "POST" else request.query_params
 
-    async def _invoke_action(
+    @asynccontextmanager
+    async def _audit_action(
         request: Request,
         session: Database,
         view: ModelView[Any],
         declared: Action,
         target: Any,
-    ) -> Any:
-        handler = view.action_handler(declared.name)
+    ) -> AsyncGenerator[None]:
+        if audit is None or not declared.audit:
+            yield
+            return
+        rows = target if declared.bulk else (target,)
+        fields = view.audit_fields
         if isinstance(session, AsyncConnection):
             table_view = cast(TableView[Any], view)
-            mapped = (
-                [view._mapped_record(row) for row in target]
-                if declared.bulk
-                else view._mapped_record(target)
-            )
-            if audit is None or not declared.audit:
-                return await handler(request, session, mapped)
-            rows = target if declared.bulk else (target,)
-            fields = view.audit_fields
             actor_id = audit.actor_id(request.state.hxadmin_user)
             originals = [(view.pk_of(row), view._record_snapshot(row, fields)) for row in rows]
             transaction = session.get_transaction()
             with guard_commit(session, operation="an audited action"):
-                result = await handler(request, session, mapped)
-                if not isinstance(result, ActionResult):
-                    return result
+                yield
                 if session.get_transaction() is not transaction:
                     raise RuntimeError("Leave transaction control for audited actions to hxadmin")
                 for key, before in originals:
@@ -428,20 +427,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                         after=view._record_snapshot(updated, fields),
                         action_name=declared.name,
                     )
-            return result
-        if audit is None or not declared.audit:
-            return await handler(request, session, target)
-
-        rows = target if declared.bulk else (target,)
-        fields = view.audit_fields
+            return
         with guard_commit(session, operation="an audited action"):
             actor_id = await session.run_sync(lambda _: audit.actor_id(request.state.hxadmin_user))
             originals = await session.run_sync(
                 lambda _: [(obj, view.pk_of(obj), snapshot(obj, fields)) for obj in rows]
             )
-            result = await handler(request, session, target)
-            if not isinstance(result, ActionResult):
-                return result
+            yield
             await session.flush()
             for obj, key, before in originals:
                 if not inspect(obj).persistent:
@@ -459,6 +451,38 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     after=snapshot(obj, fields),
                     action_name=declared.name,
                 )
+
+    async def _invoke_action(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        declared: Action,
+        target: Any,
+    ) -> ActionResult:
+        handler = view.action_handler(declared.name)
+        if declared.all_matching:
+            transaction = session.get_transaction()
+            with guard_commit(session, operation="a bulk action with all_matching enabled"):
+                async with aclosing(target) as batches:
+                    result = await handler(request, session, batches)
+                    if await anext(batches, None) is not None:
+                        raise RuntimeError("Consume every batch before returning from the action")
+                    if session.get_transaction() != transaction:
+                        raise RuntimeError("Leave transaction control for bulk actions to hxadmin")
+        else:
+            mapped = target
+            if isinstance(session, AsyncConnection):
+                mapped = (
+                    [view._mapped_record(row) for row in target]
+                    if declared.bulk
+                    else view._mapped_record(target)
+                )
+            async with _audit_action(request, session, view, declared, target):
+                result = await handler(request, session, mapped)
+                if not isinstance(result, ActionResult):
+                    raise TypeError(f"expected ActionResult, got {type(result).__name__}")
+        if not isinstance(result, ActionResult):
+            raise TypeError(f"expected ActionResult, got {type(result).__name__}")
         return result
 
     async def _run_action(
@@ -468,6 +492,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         declared: Action,
         target: Any,
         detail_pk: str | None,
+        *,
+        list_query: QueryParams | None = None,
     ) -> Response:
         """Run a handler, commit or roll back, and answer for htmx or a native submit.
 
@@ -476,14 +502,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         """
         list_url = admin.url(request, f"/{view.identity}/")
         back = _list_return_url(request, list_url)
+        if list_query:
+            back = f"{list_url}?{list_query}"
         if detail_pk is not None:
             back = admin.url(request, f"/{view.identity}/{detail_pk}") + _list_suffix(
                 _originating_list_query(request)
             )
         try:
             result = await _invoke_action(request, session, view, declared, target)
-            if not isinstance(result, ActionResult):
-                raise TypeError(f"expected ActionResult, got {type(result).__name__}")
             await session.commit()
         except StarletteHTTPException:
             await _rollback(request, session)
@@ -516,8 +542,13 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 )
             response: Response = admin.render(request, "hxadmin/detail/_panel.html", context)
         else:
-            current = QueryParams(urlsplit(request.headers.get("HX-Current-URL", "")).query)
+            current = (
+                list_query
+                if list_query is not None
+                else QueryParams(urlsplit(request.headers.get("HX-Current-URL", "")).query)
+            )
             context = await _list_context(request, session, view, current)
+            context["reset_bulk_selection"] = True
             response = admin.render(request, "hxadmin/list/_table.html", context)
         if result.toast is not None:
             response.headers["HX-Trigger"] = hx_trigger(result.toast)
@@ -1830,6 +1861,59 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             response.headers["Cache-Control"] = "private, no-store"
         return response
 
+    async def _action_rows(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        declared: Action,
+        stmt: Select[Any],
+        keys: Sequence[str],
+        *,
+        lock: bool,
+    ) -> list[Any]:
+        if lock and declared.all_matching and isinstance(session, AsyncSession):
+            stmt = stmt.execution_options(populate_existing=True)
+        if lock and declared.audit and isinstance(session, AsyncConnection) and keys:
+            table = cast(TableView[Any], view).table
+            stmt = await lock_edit_query(
+                session, table, stmt.order_by(None).order_by(*table.primary_key)
+            )
+        rows = await view_rows_by_key(session, view, stmt, keys)
+        if any(not view._record_action_allowed(request, declared.name, row) for row in rows):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        return rows
+
+    async def _action_batches(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        declared: Action,
+        stmt: Select[Any],
+        keys: TextIO,
+    ) -> AsyncGenerator[Sequence[Any]]:
+        for lines in batched(keys, BULK_BATCH_SIZE, strict=False):
+            rows = await _action_rows(
+                request,
+                session,
+                view,
+                declared,
+                stmt,
+                [json.loads(line) for line in lines],
+                lock=True,
+            )
+            if rows:
+                async with _audit_action(request, session, view, declared, rows):
+                    yield [view._mapped_record(row) for row in rows]
+                if isinstance(session, AsyncSession):
+                    await session.flush()
+
+    def _empty_action(request: Request, view: ModelView[Any]) -> Response:
+        empty = Toast(_("No rows selected."), "warning")
+        if _is_htmx(request):
+            return _toast_only(400, empty)
+        list_url = admin.url(request, f"/{view.identity}/")
+        return admin.redirect(request, _list_return_url(request, list_url), toast=empty)
+
     @router.api_route("/{identity}/action/{name}", methods=["GET", "POST"], name="bulk_action")
     async def bulk_action(
         request: Request,
@@ -1842,21 +1926,55 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         data = await _action_input(request)
         pks = list(dict.fromkeys(v for v in data.getlist("pks") if isinstance(v, str)))
         stmt = view.get_query(request)
-        if declared.audit and isinstance(session, AsyncConnection) and pks:
-            table = cast(TableView[Any], view).table
-            stmt = await lock_edit_query(
-                session, table, stmt.order_by(None).order_by(*table.primary_key)
+        all_matching = data.get("_all_matching") == "1"
+        if not declared.all_matching:
+            if all_matching:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+            objs = await _action_rows(request, session, view, declared, stmt, pks, lock=True)
+            if not objs:
+                return _empty_action(request, view)
+            return await _run_action(request, session, view, declared, objs, None)
+
+        query = None
+        # Capture membership before the handler changes any fields used in the list filter.
+        with TemporaryFile(mode="w+t", encoding="utf-8") as keys:
+            if all_matching:
+                raw = data.get("_list")
+                if not isinstance(raw, str):
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+                query = QueryParams(raw)
+                saved = await _personal_views(request, session, identity)
+                params, _filters = _main_list_params(request, view, query, saved)
+                matching = list_statement(
+                    view, stmt, params, relation_scope=partial(admin.relation_scope, request)
+                )
+                matching_keys = iter_view_keys(session, view, matching, BULK_BATCH_SIZE)
+                async with aclosing(matching_keys) as key_stream:
+                    async for key in key_stream:
+                        keys.write(json.dumps(key) + "\n")
+            else:
+                for key in pks:
+                    keys.write(json.dumps(key) + "\n")
+            keys.seek(0)
+            found = False
+            for lines in batched(keys, BULK_BATCH_SIZE, strict=False):
+                rows = await _action_rows(
+                    request,
+                    session,
+                    view,
+                    declared,
+                    stmt,
+                    [json.loads(line) for line in lines],
+                    lock=False,
+                )
+                found |= bool(rows)
+            if not found:
+                return _empty_action(request, view)
+            keys.seek(0)
+            batches = _action_batches(request, session, view, declared, stmt, keys)
+            return await _run_action(
+                request, session, view, declared, batches, None, list_query=query
             )
-        objs = await view_rows_by_key(session, view, stmt, pks)
-        if not objs:
-            empty = Toast(_("No rows selected."), "warning")
-            if _is_htmx(request):
-                return _toast_only(400, empty)
-            list_url = admin.url(request, f"/{view.identity}/")
-            return admin.redirect(request, _list_return_url(request, list_url), toast=empty)
-        if any(not view._record_action_allowed(request, name, obj) for obj in objs):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        return await _run_action(request, session, view, declared, objs, None)
 
     @router.api_route("/{identity}/{pk}/action/{name}", methods=["GET", "POST"], name="row_action")
     async def row_action(
