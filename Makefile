@@ -33,7 +33,7 @@ versions: ## Show uv, python, node and hxadmin versions
 
 ##@ Environment
 
-.PHONY: venv lock relock sync sync/dry outdated tree why dev dev/up
+.PHONY: venv lock relock sync sync/dry outdated outdated/build tree why dev dev/up
 
 venv: PY = $(file <.python-version)
 venv: FORCE ?= 0
@@ -54,6 +54,9 @@ sync/dry: ## Dry-run of sync
 
 outdated: ## List outdated dependencies
 	$(UV) pip list --outdated
+
+outdated/build: ## Check for updates to the Python build dependencies
+	@$(NOX) -s build_constraints_outdated
 
 tree: ## Show the dependency tree
 	$(UV) tree

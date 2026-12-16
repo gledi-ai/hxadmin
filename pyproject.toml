@@ -83,7 +83,14 @@ build-backend = "hatchling.build"
 source = "uv-dynamic-versioning"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/docs", "/babel.cfg", "/zensical.toml", "/CHANGELOG.md"]
+include = [
+  "/src",
+  "/tests",
+  "/docs",
+  "/babel.cfg",
+  "/zensical.toml",
+  "/CHANGELOG.md",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hxadmin"]
@@ -95,16 +102,16 @@ fallback-version = "0.0.0"
 [tool.uv]
 exclude-newer = "1 week"
 build-constraint-dependencies = [
-  "dunamai==1.26.2",
-  "hatchling==1.32.0",
-  "jinja2==3.1.6",
-  "markupsafe==3.0.3",
-  "packaging==26.3.0",
-  "pathspec==1.1.1",
-  "pluggy==1.6.0",
-  "tomlkit==0.15.1",
-  "trove-classifiers==2026.6.1.19",
-  "uv-dynamic-versioning==0.14.1",
+  "dunamai~=1.26.0",
+  "hatchling~=1.33.0",
+  "jinja2~=3.1.0",
+  "markupsafe~=3.0.0",
+  "packaging~=26.4.0",
+  "pathspec~=1.1.0",
+  "pluggy~=1.7.0",
+  "tomlkit~=0.15.0",
+  "trove-classifiers~=2026.6.0",
+  "uv-dynamic-versioning~=0.14.0",
 ]
 cache-keys = [
   { file = "pyproject.toml" },

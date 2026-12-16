@@ -32,6 +32,7 @@ so uv doesn't switch the environment back to the version in `.python-version`.
 - Template or class changes may need `make css` to rebuild `src/hxadmin/static/hxadmin.css`; commit the result.
 - Update `docs/` when behaviour changes. `make docs` builds them strictly.
 - Vendored frontend libraries are pinned in `vendor.json`. Update them with `make vendor/update <package>`, never by hand.
+- `make outdated/build` compares the Python build dependencies resolved with the current constraints against the latest eligible versions using the project's upload cutoff.
 
 ## Updating translations
 

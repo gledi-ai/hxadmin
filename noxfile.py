@@ -81,6 +81,63 @@ def audit(session: nox.Session) -> None:
     session.run("uv", "audit", "--locked")
 
 
+@nox.session(python=False)
+def build_constraints_outdated(session: nox.Session) -> None:
+    uv = PYPROJECT["tool"]["uv"]
+    workdir = Path(session.create_tmp())
+    requirements = workdir / "build-requirements.in"
+    constraints = workdir / "build-constraints.txt"
+    compiled = workdir / "build-requirements.txt"
+    requirements.write_text(
+        "\n".join(PYPROJECT["build-system"]["requires"]) + "\n", encoding="utf-8"
+    )
+    constraints.write_text("\n".join(uv["build-constraint-dependencies"]) + "\n", encoding="utf-8")
+    python_version = Path(".python-version").read_text(encoding="utf-8").strip()
+
+    def resolve(*args: str) -> dict[str, str]:
+        session.run(
+            "uv",
+            "pip",
+            "compile",
+            str(requirements),
+            "--output-file",
+            str(compiled),
+            "--python-version",
+            python_version,
+            "--exclude-newer",
+            uv["exclude-newer"],
+            "--upgrade",
+            "--no-header",
+            "--no-annotate",
+            *args,
+            external=True,
+            silent=True,
+            log=False,
+        )
+        return dict(
+            pin.split("==", 1) for pin in compiled.read_text(encoding="utf-8").splitlines() if pin
+        )
+
+    current = resolve("--constraint", str(constraints))
+    resolved = resolve()
+    rows = [
+        (name, current.get(name, "—"), resolved.get(name, "—"))
+        for name in sorted(current.keys() | resolved.keys())
+        if current.get(name) != resolved.get(name)
+    ]
+    if rows:
+        table = [("Package", "Current", "Candidate"), *rows]
+        package_width = max(len(name) for name, _, _ in table)
+        current_width = max(len(version) for _, version, _ in table)
+        lines = [
+            f"{name:<{package_width}}  {version:<{current_width}}  {candidate}"
+            for name, version, candidate in table
+        ]
+        session.log("\n" + "\n".join(lines))
+    else:
+        session.log("The build dependencies match the latest eligible resolution.")
+
+
 @nox.session(python=PYTHON_VERSIONS[0])
 def lint(session: nox.Session) -> None:
     sync(session, "lint", "test", "demo")

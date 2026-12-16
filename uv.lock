@@ -12,16 +12,16 @@ exclude-newer-span = "P1W"
 
 [manifest]
 build-constraints = [
-    { name = "dunamai", specifier = "==1.26.2" },
-    { name = "hatchling", specifier = "==1.32.0" },
-    { name = "jinja2", specifier = "==3.1.6" },
-    { name = "markupsafe", specifier = "==3.0.3" },
-    { name = "packaging", specifier = "==26.3.0" },
-    { name = "pathspec", specifier = "==1.1.1" },
-    { name = "pluggy", specifier = "==1.6.0" },
-    { name = "tomlkit", specifier = "==0.15.1" },
-    { name = "trove-classifiers", specifier = "==2026.6.1.19" },
-    { name = "uv-dynamic-versioning", specifier = "==0.14.1" },
+    { name = "dunamai", specifier = "~=1.26.0" },
+    { name = "hatchling", specifier = "~=1.33.0" },
+    { name = "jinja2", specifier = "~=3.1.0" },
+    { name = "markupsafe", specifier = "~=3.0.0" },
+    { name = "packaging", specifier = "~=26.4.0" },
+    { name = "pathspec", specifier = "~=1.1.0" },
+    { name = "pluggy", specifier = "~=1.7.0" },
+    { name = "tomlkit", specifier = "~=0.15.0" },
+    { name = "trove-classifiers", specifier = "~=2026.6.0" },
+    { name = "uv-dynamic-versioning", specifier = "~=0.14.0" },
 ]
 
 [[package]]
