@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.0] - 2026-12-18
+
+### Features
+
+- Add the signed sessions extra
+- Add advanced list filtering
+
 ## [0.4.0] - 2026-12-16
 
 ### Features
