@@ -846,3 +846,90 @@ msgstr "Saisissez un nom de vue de 1 à %(limit)s caractères."
 
 msgid "The view could not be saved. Check the name or try again."
 msgstr "La vue n’a pas pu être enregistrée. Vérifiez le nom ou réessayez."
+
+msgid "Active"
+msgstr "Actif"
+
+msgid "Add condition"
+msgstr "Ajouter une condition"
+
+msgid "Add group"
+msgstr "Ajouter un groupe"
+
+msgid "Advanced filters"
+msgstr "Filtres avancés"
+
+msgid "Apply filters"
+msgstr "Appliquer les filtres"
+
+msgid "Choose a value"
+msgstr "Choisir une valeur"
+
+msgid "Combine conditions to narrow the list. Column filters also apply."
+msgstr "Combinez des conditions pour affiner la liste. Les filtres par colonne s’appliquent également."
+
+msgid "Contains"
+msgstr "Contient"
+
+msgid "Does not contain"
+msgstr "Ne contient pas"
+
+msgid "Does not equal"
+msgstr "Est différent de"
+
+msgid "Ends with"
+msgstr "Se termine par"
+
+msgid "Equals"
+msgstr "Est égal à"
+
+msgid "Greater than"
+msgstr "Supérieur à"
+
+msgid "Greater than or equal"
+msgstr "Supérieur ou égal à"
+
+msgid "Invalid advanced filter."
+msgstr "Filtre avancé invalide."
+
+msgid "Is empty"
+msgstr "Est vide"
+
+msgid "Is not empty"
+msgstr "N’est pas vide"
+
+msgid "Less than"
+msgstr "Inférieur à"
+
+msgid "Less than or equal"
+msgstr "Inférieur ou égal à"
+
+msgid "Match"
+msgstr "Correspondance"
+
+msgid "Match all"
+msgstr "Toutes les conditions"
+
+msgid "Match any"
+msgstr "Au moins une condition"
+
+msgid "Matches"
+msgstr "Correspond"
+
+msgid "Operator"
+msgstr "Opérateur"
+
+msgid "Remove condition"
+msgstr "Supprimer la condition"
+
+msgid "Remove group"
+msgstr "Supprimer le groupe"
+
+msgid "Starts with"
+msgstr "Commence par"
+
+msgid "The advanced filter is too long."
+msgstr "Le filtre avancé est trop long."
+
+msgid "Value"
+msgstr "Valeur"

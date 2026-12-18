@@ -23,6 +23,13 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from hxadmin.actions import Action, ActionResult
+from hxadmin.advanced_filters import (
+    MAX_DEPTH,
+    MAX_LENGTH,
+    MAX_RULES,
+    filter_schema,
+    relation_values,
+)
 from hxadmin.approval_routes import build_approval_router
 from hxadmin.audit import HISTORY_PAGE_SIZE, Snapshot, guard_commit, snapshot
 from hxadmin.concurrency import (
@@ -43,7 +50,7 @@ from hxadmin.fields import (
     RelationField,
     field_widget,
 )
-from hxadmin.filters import Filter, relation_labels, visible_filters
+from hxadmin.filters import Filter, FilterValue, relation_labels, visible_filters
 from hxadmin.forms import (
     FormError,
     FormErrors,
@@ -295,10 +302,20 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             view,
             view.get_query(request),
             params,
+            request=request,
             relation_scope=partial(admin.relation_scope, request),
         )
+        advanced_values = relation_values(params.advanced, filters)
+        selected = []
+        for filter_ in filters:
+            if filter_.kind == "relation":
+                simple = params.filter_value(filter_.name).values
+                advanced = sorted(advanced_values.get(filter_.name, ()))
+                selected.append(
+                    FilterValue(filter_.name, tuple(dict.fromkeys((*simple, *advanced))))
+                )
         labels = (
-            await relation_labels(admin, request, session, filters, params.filters)
+            await relation_labels(admin, request, session, filters, selected)
             if isinstance(session, AsyncSession)
             else {}
         )
@@ -318,11 +335,26 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             "result": result,
             "base_url": admin.url(request, f"/{view.identity}/"),
             "push_url": True,
-            "list_suffix": _list_suffix(result.params.qs()) if result.params.preset else "",
+            "list_suffix": (
+                _list_suffix(result.params.qs())
+                if result.params.preset or result.params.advanced
+                else ""
+            ),
             "filters": filters,
             "list_presets": [(p.key, p.label) for p in view.configured_list_presets.values()],
             "saved_views": saved,
-            "filter_options": labels,
+            "filter_options": {
+                name: [
+                    (pk, label) for pk, label in options if pk in params.filter_value(name).values
+                ]
+                for name, options in labels.items()
+            },
+            "advanced_filter_schema": filter_schema(filters, view.custom_filters),
+            "advanced_filter_limits": (MAX_DEPTH, MAX_RULES, MAX_LENGTH),
+            "advanced_filter_options": {
+                name: [(pk, label) for pk, label in options if pk in advanced_values.get(name, ())]
+                for name, options in labels.items()
+            },
             "htmx": _is_htmx(request),
             "row_actions_by_pk": row_actions_by_pk,
         }
@@ -1870,7 +1902,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         saved = await _personal_views(request, session, view.identity)
         params, _filters = _main_list_params(request, view, saved=saved)
         stmt = list_statement(
-            view, stmt, params, relation_scope=partial(admin.relation_scope, request)
+            view,
+            stmt,
+            params,
+            request=request,
+            relation_scope=partial(admin.relation_scope, request),
         )
         limit = view.export_max_rows
         if limit is not None and await count_rows(session, stmt) > limit:
@@ -1976,7 +2012,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 saved = await _personal_views(request, session, identity)
                 params, _filters = _main_list_params(request, view, query, saved)
                 matching = list_statement(
-                    view, stmt, params, relation_scope=partial(admin.relation_scope, request)
+                    view,
+                    stmt,
+                    params,
+                    request=request,
+                    relation_scope=partial(admin.relation_scope, request),
                 )
                 matching_keys = iter_view_keys(session, view, matching, BULK_BATCH_SIZE)
                 async with aclosing(matching_keys) as key_stream:

@@ -100,6 +100,7 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 | `default_sort` | `None` | `("column", "asc" \| "desc")` |
 | `page_size` / `page_size_options` | `25` / `(5, 10, 25, 50, 100)` | Pagination |
 | `list_filters` | `()` | Filter panel; see [Lists and filters](lists.md) |
+| `custom_filters` | `()` | Named SQL predicates for [advanced filters](lists.md#custom-filters) |
 | `form_fields` / `form_exclude` | derived / `()` | See [Forms](forms.md) |
 | `form_inlines` | `()` | One-to-many relationships edited in the [parent form](forms.md#editing-related-records-inline) |
 | `form_layout` | `()` | [Rows, sections and tabs](forms.md#organizing-forms) shared by create and edit |

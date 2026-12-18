@@ -8,9 +8,10 @@ The list page at `/{prefix}/{identity}/` searches, sorts, filters and paginates 
 | `sort`, `dir` | Sort column and `asc` / `desc`; ties are broken by primary key; with no sort, rows keep `get_query`'s own order, then primary key |
 | `page`, `size` | Page number and page size (one of `page_size_options`) |
 | `f.<name>...` | Filters, below |
+| `advanced` | JSON condition tree from the advanced filter builder |
 | `preset` | A named list preset, a personal saved view, or `all` |
 
-Invalid values fall back to the defaults, and a page past the end shows the last page. Requests with `HX-Request: true` get only the table partial, plus out-of-band updates for the filter summaries, the Reset button and the export links, so an open filter popover stays open while the table refreshes.
+Invalid simple list parameters fall back to the defaults, and a page past the end shows the last page. Invalid advanced filter expressions return HTTP 400. Requests with `HX-Request: true` get only the table partial, plus out-of-band updates for the filter summaries, the Reset button and the export links, so an open column filter popover stays open while the table refreshes.
 
 ## Named list presets
 
@@ -148,6 +149,107 @@ Clicking a pill opens its popover, and changes apply immediately. Every popover 
 - text: one "Contains…" input.
 
 A Reset button appears once any filter is active. Sorting, paging, actions, export and returning to the list after a delete keep the active filters.
+
+## Advanced filters
+
+Choose **Advanced filters** to combine conditions using **Match all** (AND) or
+**Match any** (OR). Each condition selects a field declared in `list_filters`,
+an operator, and a value where the operator requires one. Add groups to express
+conditions such as `priority >= 4 AND (status = doing OR assignee is empty)`.
+The column filters and search box also narrow the result.
+
+| Field type | Operators |
+|---|---|
+| Text, UUID and other text-cast fields | Contains, does not contain, equals, does not equal, starts with, ends with |
+| Number, date, datetime, time | Equals, does not equal, greater than, greater than or equal, less than, less than or equal |
+| Enum, boolean, many-to-one relation | Equals, does not equal |
+| Nullable fields | Is empty, is not empty |
+
+Text comparisons ignore case and treat percent and underscore literally. Empty
+means SQL NULL. Other scalar comparisons exclude NULL, so include an empty
+condition in an OR group when missing values should also match. Relation
+comparisons use the related view's access scope and searchable options.
+
+The advanced filter is stored in the list URL. It survives pagination, sorting,
+exports, all-matching bulk actions and personal saved views. Apply commits the
+conditions to the list. Clear removes the advanced conditions, and the list's
+Reset button removes both kinds of filters.
+
+### Custom filters
+
+Declare named SQL predicates to let operators select business-specific
+conditions. The predicate receives the current request and returns a SQLAlchemy
+boolean expression. It is combined with the view's scoped query alongside the
+other conditions. It can refer to authenticated user information, calculate
+relative dates, or use SQL subqueries for related records.
+
+```python
+from datetime import UTC, datetime
+
+from hxadmin import CustomFilter, ModelView
+
+
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    list_filters = ("status", "priority", "due_date", "assignee")
+    custom_filters = (
+        CustomFilter(
+            "assigned_to_me",
+            "Assigned to me",
+            lambda request: Task.assignee_id == request.state.hxadmin_user.id,
+        ),
+        CustomFilter(
+            "overdue",
+            "Overdue",
+            lambda request: Task.due_date < datetime.now(UTC).date(),
+        ),
+    )
+```
+
+Custom filters use the **Matches** operator and do not require a value. They work
+on ORM and native Core table views. For a table view, return an expression using
+its table columns. The predicate should return an expression without executing
+queries or modifying data, since it is evaluated every time the list, export or
+all-matching action resolves its membership.
+
+### Advanced list presets
+
+Use `FilterGroup` and `FilterRule` to provide advanced conditions in a named preset.
+For example, on the preceding task view:
+
+```python
+from hxadmin import FilterGroup, FilterRule, ListPreset
+
+list_presets = (
+    ListPreset(
+        "attention",
+        "Needs attention",
+        advanced=FilterGroup(
+            "or",
+            (
+                FilterRule("overdue", "matches"),
+                FilterGroup(
+                    "and",
+                    (FilterRule("priority", "gte", "4"), FilterRule("assignee", "empty")),
+                ),
+            ),
+        ),
+    ),
+)
+```
+
+Rules use the field's name, operator identifier and optional string value.
+The operator identifiers are `contains`, `not_contains`, `eq`, `ne`,
+`starts_with`, `ends_with`, `gt`, `gte`, `lt`, `lte`, `empty`,
+`not_empty` and `matches`. Presets are validated during view registration.
+Invalid advanced filter URLs, including unavailable fields, are rejected with
+HTTP 400 so an invalid condition cannot expand an export or bulk action.
+Advanced groups are limited to four levels, 32 conditions or nested groups,
+and 4096 characters of URL-encoded filter state.
+
+Try the advanced filter builder on **Tasks** in the ORM demo, including the
+**Overdue** and **Assigned to me** custom filters.
 
 ## Row menu
 

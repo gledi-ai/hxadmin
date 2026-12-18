@@ -3,7 +3,7 @@
 Admin interface for FastAPI and async SQLAlchemy 2.0+, rendered with Jinja2, htmx, Alpine.js and Tailwind CSS.
 
 - One `ModelView` class per model: list, detail, create, edit and delete from class attributes.
-- Search, sort, pagination and per-column filters on every list.
+- Search, sort, pagination, per-column filters and [advanced filter groups](lists.md#advanced-filters).
 - Row and bulk actions with a shared confirmation dialog and toasts.
 - [Opt-in audit history](audit.md) for changes made through built-in forms.
 - [Two-person approval](approvals.md) for changes to selected fields.

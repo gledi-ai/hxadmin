@@ -11,27 +11,33 @@ from sqlalchemy import (
     Table,
     and_,
     case,
-    false,
     func,
-    inspect,
     or_,
     select,
-    true,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.sql.elements import KeyedColumnElement
 from starlette.datastructures import QueryParams
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
+from hxadmin.advanced_filters import ADVANCED_PARAM, FilterGroup, advanced_clause, parse_advanced
 from hxadmin.deps import Database
 from hxadmin.fields import FormControl, RelationField
-from hxadmin.filters import Filter, FilterValue, apply_filters, escape_like, parse_filters
+from hxadmin.filters import (
+    Filter,
+    FilterValue,
+    RelationScope,
+    apply_filters,
+    escape_like,
+    parse_filters,
+    related_visibility,
+)
+from hxadmin.i18n import gettext as _
 from hxadmin.pk import _pk_keys, fetch_by_pks, pk_string_for, table_pk_string
 from hxadmin.tables import TableView
 from hxadmin.views import ModelView, SortDir
-
-type RelationScope = Callable[[type[Any]], Select[Any] | None]
 
 
 def _column(view: ModelView[Any], name: str) -> Any:
@@ -48,6 +54,7 @@ class ListParams:
     size: int
     filters: tuple[FilterValue, ...] = ()
     preset: str | None = None
+    advanced: FilterGroup | None = None
 
     def filter_value(self, name: str) -> FilterValue:
         """The active value of filter `name`, or an empty one."""
@@ -60,6 +67,7 @@ class ListParams:
             ("preset_state", "1" if merged.preset else None),
             ("q", merged.q or None),
             *(pair for value in merged.filters for pair in value.pairs()),
+            (ADVANCED_PARAM, merged.advanced.json() if merged.advanced is not None else None),
             ("sort", merged.sort),
             ("dir", merged.dir),
             ("page", merged.page),
@@ -107,11 +115,12 @@ def parse_list_params(
     view: ModelView[Any],
     *,
     query: QueryParams | None = None,
-    filters: Sequence[Filter] = (),
+    filters: Sequence[Filter] | None = None,
 ) -> ListParams:
-    """List params from `query` (default: the request's query string); invalid values fall back.
+    """List params from `query` (default: the request's query string).
 
-    Only `filters` are read, none by default: pass the filters visible to the current user.
+    Pass the filters visible to the current user to enable filtering. Invalid simple
+    parameters fall back to defaults; an invalid advanced tree raises a 400.
     """
     source = request.query_params if query is None else query
     default_sort, default_dir = view.default_sort or (None, "asc")
@@ -123,33 +132,23 @@ def parse_list_params(
     size = _int(source.get("size"), view.page_size)
     if size not in view.page_size_options:
         size = view.page_size
+    advanced = None
+    raw_advanced = source.getlist(ADVANCED_PARAM) if filters is not None else []
+    if len(raw_advanced) > 1:
+        raise HTTPException(400, _("Invalid advanced filter."))
+    if raw_advanced and raw_advanced[0]:
+        try:
+            advanced = parse_advanced(raw_advanced[0], filters or (), view.custom_filters)
+        except ValueError as exc:
+            raise HTTPException(400, _("Invalid advanced filter.")) from exc
     return ListParams(
         q=source.get("q", "").strip(),
         sort=sort,
         dir=dir_,
         page=max(1, _int(source.get("page"), 1)),
         size=size,
-        filters=parse_filters(filters, source),
-    )
-
-
-def _related_visibility(
-    target: type[Any], model: type[Any], relation_scope: RelationScope | None
-) -> ColumnElement[bool]:
-    if relation_scope is None:
-        return true()
-    scope = relation_scope(model)
-    if scope is None:
-        return false()
-    # A scope can join other tables. Checking membership preserves one row per match.
-    scoped = aliased(model, scope.subquery())
-    mapper = inspect(model)
-    keys = [mapper.get_property_by_column(column).key for column in mapper.primary_key]
-    return (
-        select(1)
-        .where(*(getattr(scoped, key) == getattr(target, key) for key in keys))
-        .correlate(target)
-        .exists()
+        filters=parse_filters(filters or (), source),
+        advanced=advanced,
     )
 
 
@@ -171,7 +170,7 @@ def apply_search(
         relation = getattr(view.model, field.name).of_type(target)
         match = getattr(target, column).cast(String).ilike(pattern, escape="\\")
         matches.append(
-            relation.has(match & _related_visibility(target, field.target, relation_scope))
+            relation.has(match & related_visibility(target, field.target, relation_scope))
         )
     return stmt.where(or_(*matches))
 
@@ -199,11 +198,25 @@ def list_statement(
     stmt: Select[Any],
     params: ListParams,
     *,
+    request: Request | None = None,
     relation_scope: RelationScope | None = None,
 ) -> Select[Any]:
     """`stmt` narrowed by the list's search and filters, ordered by its sort with the pk last."""
     stmt = apply_search(stmt, view, params.q, relation_scope=relation_scope)
     stmt = apply_filters(stmt, view._source, view.filters, params.filters)
+    if params.advanced is not None:
+        if request is None:
+            raise ValueError("Advanced filters require a request")
+        stmt = stmt.where(
+            advanced_clause(
+                view._source,
+                params.advanced,
+                view.filters,
+                view.custom_filters,
+                request,
+                relation_scope,
+            )
+        )
     pk_columns = [_column(view, name) for name in view.pk_names]
     if params.sort is None:
         return stmt.order_by(*pk_columns)
@@ -215,7 +228,7 @@ def list_statement(
         field, name = related
         target = aliased(field.target)
         relation = getattr(view.model, field.name).of_type(target)
-        visible = _related_visibility(target, field.target, relation_scope)
+        visible = related_visibility(target, field.target, relation_scope)
         stmt = stmt.outerjoin_from(view.model, target, relation.and_(visible))
         column = getattr(target, name)
         null_order = (case((column.is_(None), 1), else_=0),)
@@ -261,7 +274,7 @@ async def view_rows_by_key(
 def _distinct_keys(source: type[Any] | Table, stmt: Select[Any]) -> Select[Any]:
     scoped = stmt.subquery()
     projected = []
-    for _, column in _pk_keys(source):
+    for _name, column in _pk_keys(source):
         key = scoped.corresponding_column(cast(KeyedColumnElement[Any], column))
         if key is None:
             raise ValueError("get_query must select all primary key columns")
@@ -328,9 +341,10 @@ async def run_list(
     stmt: Select[Any],
     params: ListParams,
     *,
+    request: Request | None = None,
     relation_scope: RelationScope | None = None,
 ) -> ListResult:
-    stmt = list_statement(view, stmt, params, relation_scope=relation_scope)
+    stmt = list_statement(view, stmt, params, request=request, relation_scope=relation_scope)
     total = await count_rows(session, stmt)
     pages = max(1, ceil(total / params.size))
     if params.page > pages:

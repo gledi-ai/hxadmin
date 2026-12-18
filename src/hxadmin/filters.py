@@ -1,7 +1,7 @@
 import datetime
 import decimal
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -14,11 +14,14 @@ from sqlalchemy import (
     Table,
     Time,
     and_,
+    false,
     inspect,
     or_,
+    select,
+    true,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapper
+from sqlalchemy.orm import Mapper, aliased
 from sqlalchemy.types import TypeEngine
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
     from hxadmin.admin import HxAdmin
 
 type FilterKind = Literal["choice", "range", "text", "relation"]
+type RelationScope = Callable[[type[Any]], Select[Any] | None]
 
 PREFIX = "f."
 _TEXT_MAX = 200
@@ -315,6 +319,26 @@ def visible_filters(
         f
         for f in filters
         if not isinstance(f.field, RelationField) or admin.can_reach(request, f.field.target)
+    )
+
+
+def related_visibility(
+    target: type[Any], model: type[Any], relation_scope: RelationScope | None
+) -> ColumnElement[bool]:
+    if relation_scope is None:
+        return true()
+    scope = relation_scope(model)
+    if scope is None:
+        return false()
+    # Checking membership avoids duplicating rows when a scope joins other tables.
+    scoped = aliased(model, scope.subquery())
+    mapper = inspect(model)
+    keys = [mapper.get_property_by_column(column).key for column in mapper.primary_key]
+    return (
+        select(1)
+        .where(*(getattr(scoped, key) == getattr(target, key) for key in keys))
+        .correlate(target)
+        .exists()
     )
 
 

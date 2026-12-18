@@ -320,6 +320,86 @@
           },
         };
       });
+      Alpine.data("advancedFilters", function (fields, applied, labels, baseUrl, limits) {
+        let nextId = 0;
+        function hydrate(node) {
+          return node.rules
+            ? { id: ++nextId, logic: node.logic, rules: node.rules.map(hydrate) }
+            : { id: ++nextId, field: node.field, operator: node.operator, value: node.value ?? "" };
+        }
+        function pack(node) {
+          if (node.rules) return { logic: node.logic, rules: node.rules.map(pack) };
+          const field = fields.find(f => f.name === node.field);
+          const op = field.operators.find(o => o.name === node.operator);
+          return { field: node.field, operator: node.operator, value: op.input ? node.value : null };
+        }
+        return {
+          fields, baseUrl, open: false, maxDepth: limits[0], maxRules: limits[1],
+          root: hydrate({ logic: "and", rules: [] }),
+          begin() {
+            this.root = hydrate(applied ? JSON.parse(applied) : { logic: "and", rules: [] });
+            this.open = true;
+          },
+          cancel() {
+            this.$refs.applied.value = applied;
+            this.open = false;
+          },
+          get rows() {
+            const rows = [];
+            function visit(node, parent, depth) {
+              rows.push({ node, parent, depth });
+              if (node.rules) node.rules.forEach(child => visit(child, node, depth + 1));
+            }
+            visit(this.root, null, 1);
+            return rows;
+          },
+          field(rule) { return this.fields.find(f => f.name === rule.field); },
+          operator(rule) { return this.field(rule).operators.find(o => o.name === rule.operator); },
+          addRule(group) {
+            if (this.rows.length > this.maxRules) return;
+            const field = this.fields[0];
+            group.rules.push(hydrate({ field: field.name, operator: field.operators[0].name }));
+          },
+          addGroup(group) {
+            if (this.rows.length >= this.maxRules) return;
+            const child = hydrate({ logic: "and", rules: [] });
+            group.rules.push(child);
+            this.addRule(child);
+          },
+          changeField(rule, name) {
+            rule.field = name;
+            rule.operator = this.field(rule).operators[0].name;
+            rule.value = "";
+            rule.id = ++nextId;
+          },
+          changeOperator(rule, name) {
+            rule.operator = name;
+            if (!this.operator(rule).input) rule.value = "";
+          },
+          remove(row) { row.parent.rules = row.parent.rules.filter(node => node.id !== row.node.id); },
+          selectedOptions(rule) {
+            return (labels[rule.field] || []).filter(option => option[0] === rule.value);
+          },
+          get valid() {
+            return this.rows.every(row => {
+              if (row.node.rules) return !row.parent || row.node.rules.length > 0;
+              return !this.operator(row.node).input || row.node.value.trim() !== "";
+            }) && !this.tooLong;
+          },
+          get tooLong() {
+            return new URLSearchParams({ advanced: JSON.stringify(pack(this.root)) }).toString().length > limits[2];
+          },
+          apply() {
+            if (!this.valid) return;
+            this.$refs.applied.value = this.root.rules.length ? JSON.stringify(pack(this.root)) : "";
+            this.$el.closest("form").requestSubmit();
+          },
+          clear() {
+            this.root.rules = [];
+            this.apply();
+          },
+        };
+      });
       Alpine.data("dateInput", function (kind, initial, format, locale) {
         var dates = window.hxadminDates;
         function parse(iso) { return dates.parseIso(kind, iso); }
@@ -544,10 +624,10 @@
       hxadminClearInputs(function (name) { return name === key || name.indexOf(key + ".") === 0; });
     };
     window.hxadminResetFilters = function () {
-      hxadminClearInputs(function (name) { return name.indexOf("f.") === 0; });
+      hxadminClearInputs(function (name) { return name.indexOf("f.") === 0 || name === "advanced"; });
     };
     window.hxadminResetList = function () {
-      hxadminClearInputs(function (name) { return name.indexOf("f.") === 0 || name === "q"; });
+      hxadminClearInputs(function (name) { return name.indexOf("f.") === 0 || name === "advanced" || name === "q"; });
     };
     document.addEventListener("htmx:config:request", function (evt) {
       var ctx = evt.detail.ctx;

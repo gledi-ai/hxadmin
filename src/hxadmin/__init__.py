@@ -2,6 +2,7 @@ from importlib.metadata import version
 
 from hxadmin.actions import ActionResult, action
 from hxadmin.admin import HxAdmin
+from hxadmin.advanced_filters import CustomFilter, FilterGroup, FilterRule
 from hxadmin.approvals import define_approval_table
 from hxadmin.audit import define_audit_table
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
@@ -19,10 +20,13 @@ __version__ = version("hxadmin")
 __all__ = [
     "ActionResult",
     "BadgeTone",
+    "CustomFilter",
     "ExtraField",
     "Field",
     "FileField",
     "FileStorage",
+    "FilterGroup",
+    "FilterRule",
     "FormError",
     "FormLayout",
     "FormRow",

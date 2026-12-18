@@ -1,0 +1,88 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% set applied = params.advanced.json() if params.advanced else '' %}
+{% set control = 'h-8 min-w-0 rounded-md border border-input bg-surface px-2 text-sm text-fg' %}
+<div id="advanced-filters"{% if htmx %} hx-swap-oob="true"{% endif %}
+     x-data="advancedFilters({{ advanced_filter_schema|tojson|forceescape }}, {{ applied|tojson|forceescape }}, {{ advanced_filter_options|tojson|forceescape }}, {{ base_url|tojson|forceescape }}, {{ advanced_filter_limits|tojson|forceescape }})">
+  <input type="hidden" name="advanced" value="{{ applied }}" x-ref="applied">
+  <button type="button" class="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-sm font-medium {{ 'border-input bg-surface text-fg' if applied else 'border-dashed border-border text-fg-muted hover:border-fg-subtle hover:text-fg' }}"
+          @click="begin()" aria-haspopup="dialog">
+    {{ m.icon('filter', 'size-3.5') }} {{ gettext('Advanced filters') }}
+    {% if applied %}<span class="size-1.5 rounded-full bg-accent" aria-label="{{ gettext('Active') }}"></span>{% endif %}
+  </button>
+  {% call m.dialog('advanced-filter-dialog', gettext('Advanced filters'), gettext('Combine conditions to narrow the list. Column filters also apply.'), size='lg', close='cancel()') %}
+    <div class="max-h-[55vh] space-y-2 overflow-y-auto">
+      <template x-for="row in rows" :key="row.node.id">
+        <div :style="'margin-left:' + (row.depth - 1) * 12 + 'px'">
+          <template x-if="row.node.rules">
+            <div class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-2 p-2">
+              <select class="{{ control }}" x-model="row.node.logic" aria-label="{{ gettext('Match') }}">
+                <option value="and">{{ gettext('Match all') }}</option>
+                <option value="or">{{ gettext('Match any') }}</option>
+              </select>
+              <button type="button" class="text-sm font-medium text-accent hover:underline disabled:opacity-50"
+                      :disabled="rows.length > maxRules" @click="addRule(row.node)">{{ gettext('Add condition') }}</button>
+              <button type="button" class="text-sm font-medium text-accent hover:underline disabled:opacity-50"
+                      :disabled="row.depth >= maxDepth || rows.length >= maxRules" @click="addGroup(row.node)">{{ gettext('Add group') }}</button>
+              <template x-if="row.parent">
+                <button type="button" class="ml-auto text-fg-muted hover:text-fg" @click="remove(row)" aria-label="{{ gettext('Remove group') }}">{{ m.icon('x', 'size-4') }}</button>
+              </template>
+            </div>
+          </template>
+          <template x-if="!row.node.rules">
+            <div class="space-y-2 rounded-md border border-border p-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <select class="{{ control }} flex-1" aria-label="{{ gettext('Field') }}"
+                        @change="changeField(row.node, $el.value)">
+                  <template x-for="f in fields" :key="f.name">
+                    <option :value="f.name" :selected="row.node.field === f.name" x-text="f.label"></option>
+                  </template>
+                </select>
+                <select class="{{ control }} flex-1" aria-label="{{ gettext('Operator') }}"
+                        @change="changeOperator(row.node, $el.value)">
+                  <template x-for="op in field(row.node).operators" :key="op.name">
+                    <option :value="op.name" :selected="row.node.operator === op.name" x-text="op.label"></option>
+                  </template>
+                </select>
+                <button type="button" class="text-fg-muted hover:text-fg" @click="remove(row)" aria-label="{{ gettext('Remove condition') }}">{{ m.icon('x', 'size-4') }}</button>
+              </div>
+              <template x-if="operator(row.node).input && field(row.node).kind === 'choice'">
+                <select class="{{ control }} w-full" aria-label="{{ gettext('Value') }}" @change="row.node.value = $el.value">
+                  <option value="" :selected="!row.node.value">{{ gettext('Choose a value') }}</option>
+                  <template x-for="choice in field(row.node).choices" :key="choice[0]">
+                    <option :value="choice[0]" :selected="row.node.value === choice[0]" x-text="choice[1]"></option>
+                  </template>
+                </select>
+              </template>
+              <template x-if="open && operator(row.node).input && field(row.node).kind === 'relation'">
+                <div x-data="relationFilter(baseUrl + '_filter-options/' + encodeURIComponent(row.node.field), selectedOptions(row.node))" class="space-y-2">
+                  <input type="search" aria-label="{{ gettext('Search…') }}" placeholder="{{ gettext('Search…') }}"
+                         class="{{ control }} w-full" @focus.once="load()" @input="search($el.value)" @keydown.enter.prevent maxlength="200">
+                  <select class="{{ control }} w-full" aria-label="{{ gettext('Value') }}" @focus.once="load()" @change="row.node.value = $el.value; selected = visibleOptions.filter(o => o[0] === row.node.value)">
+                    <option value="" :selected="!visibleOptions.some(o => o[0] === row.node.value)">{{ gettext('Choose a value') }}</option>
+                    <template x-for="option in visibleOptions" :key="option[0]">
+                      <option :value="option[0]" :selected="row.node.value === option[0]" x-text="option[1]"></option>
+                    </template>
+                  </select>
+                  <span class="text-sm text-fg-muted" role="status" x-show="loading">{{ gettext('Loading…') }}</span>
+                  <span class="text-sm text-fg-muted" role="status" x-show="failed">{{ gettext('Could not load options.') }}</span>
+                  <button type="button" class="text-sm text-accent hover:underline" x-show="failed || nextOffset !== null" :disabled="loading"
+                          @click="load(nextOffset ?? 0)" x-text="failed ? {{ gettext('Retry')|tojson|forceescape }} : {{ gettext('More results')|tojson|forceescape }}"></button>
+                </div>
+              </template>
+              <template x-if="operator(row.node).input && !['choice', 'relation'].includes(field(row.node).kind)">
+                <input type="text" class="{{ control }} w-full" aria-label="{{ gettext('Value') }}" maxlength="200" x-model="row.node.value" @keydown.enter.prevent
+                       :placeholder="{'date': 'YYYY-MM-DD', 'datetime-local': 'YYYY-MM-DDTHH:MM', 'time': 'HH:MM'}[field(row.node).input] || ''">
+              </template>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+    <p x-show="tooLong" role="alert" class="text-sm text-danger">{{ gettext('The advanced filter is too long.') }}</p>
+    {% call m.dialog_footer() %}
+      {{ m.button(gettext('Clear'), 'ghost', attrs={'@click': 'clear()'}) }}
+      {{ m.button(gettext('Cancel'), 'secondary', attrs={'@click': 'cancel()'}) }}
+      {{ m.button(gettext('Apply filters'), 'primary', attrs={'@click': 'apply()', ':disabled': '!valid'}) }}
+    {% endcall %}
+  {% endcall %}
+</div>

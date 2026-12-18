@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, ClassVar
 
@@ -18,6 +19,7 @@ from demos.orm.seed import seed
 from hxadmin import (
     ActionResult,
     BadgeTone,
+    CustomFilter,
     Field,
     FormError,
     FormRow,
@@ -182,6 +184,18 @@ class TaskView(DemoPermissions, ModelView[Task]):
     default_sort = ("due_date", "asc")
     page_size = 5
     list_filters = ("status", "priority", "due_date", "title", "project", "assignee")
+    custom_filters = (
+        CustomFilter(
+            "assigned_to_me",
+            "Assigned to me",
+            lambda request: Task.assignee_id == request.state.hxadmin_user.id,
+        ),
+        CustomFilter(
+            "overdue",
+            "Overdue",
+            lambda _: (Task.due_date < datetime.now(UTC).date()) & (Task.status != TaskStatus.done),
+        ),
+    )
     list_presets = (
         ListPreset("open", "Open tasks", filters={"status": ("todo", "doing")}),
         ListPreset("unassigned", "Unassigned", filters={"assignee.empty": "1"}),

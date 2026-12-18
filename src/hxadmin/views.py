@@ -11,6 +11,7 @@ from sqlalchemy.orm import RelationshipDirection
 from starlette.requests import Request
 
 from hxadmin.actions import ACTION_ATTR, Action
+from hxadmin.advanced_filters import CustomFilter, validate_custom_filters
 from hxadmin.audit import Snapshot, encode_values
 from hxadmin.export import ExportFormat, check_export_formats
 from hxadmin.fields import (
@@ -77,6 +78,7 @@ class ModelView[T]:
     prevent_stale_writes: ClassVar[bool] = False
     can_delete: ClassVar[bool] = True
     list_filters: ClassVar[tuple[str, ...]] = ()
+    custom_filters: ClassVar[tuple[CustomFilter, ...]] = ()
     list_presets: ClassVar[tuple[ListPreset, ...]] = ()
     default_list_preset: ClassVar[str | None] = None
     export_formats: ClassVar[tuple[ExportFormat, ...]] = ()
@@ -238,6 +240,7 @@ class ModelView[T]:
         self.filters: tuple[Filter, ...] = resolve_filters(
             owner, self._source, self.fields, self.list_filters
         )
+        validate_custom_filters(owner, self.filters, self.custom_filters)
         self.configured_list_presets = resolve_list_presets(self)
         check_export_formats(owner, self.export_formats)
         self.export_fields = (

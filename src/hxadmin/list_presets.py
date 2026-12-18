@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.datastructures import QueryParams
 
+from hxadmin.advanced_filters import ADVANCED_PARAM, FilterGroup, parse_advanced
 from hxadmin.filters import parse_filters
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ class ListPreset:
     key: str
     label: str
     filters: Mapping[str, str | Sequence[str]] = field(default_factory=dict, kw_only=True)
+    advanced: FilterGroup | None = field(default=None, kw_only=True)
     search: str = field(default="", kw_only=True)
     sort: tuple[str, "SortDir"] | None = field(default=None, kw_only=True)
     page_size: int | None = field(default=None, kw_only=True)
@@ -53,6 +55,14 @@ def resolve_list_presets(view: "ModelView[Any]") -> dict[str, ResolvedPreset]:
         canonical = [pair for value in filters for pair in value.pairs()]
         if sorted(name for name, _ in canonical) != sorted(name for name, _ in pairs):
             raise ValueError(f"{owner}: list preset {key!r} contains an invalid filter")
+        if preset.advanced is not None:
+            try:
+                advanced = parse_advanced(preset.advanced.json(), view.filters, view.custom_filters)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{owner}: list preset {key!r} contains an invalid advanced filter"
+                ) from exc
+            canonical.append((ADVANCED_PARAM, advanced.json()))
         if preset.sort is not None:
             name, direction = preset.sort
             if name not in view.sort_names or direction not in ("asc", "desc"):

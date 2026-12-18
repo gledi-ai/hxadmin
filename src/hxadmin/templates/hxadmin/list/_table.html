@@ -34,7 +34,8 @@
 {% if filters is defined and htmx %}
 {% if list_presets or saved_views is not none %}{% include "hxadmin/list/_presets.html" %}{% endif %}
 {% for filter in filters %}{{ m.filter_summary_span(filter, params.filter_value(filter.name), filter_options.get(filter.name, []), oob=True) }}{% endfor %}
-{{ m.filter_reset(params.filters, oob=True) }}
+{% if advanced_filter_schema %}{% include "hxadmin/list/_advanced_filters.html" %}{% endif %}
+{{ m.filter_reset(params.filters or params.advanced, oob=True) }}
 {{ m.list_count(result.total, oob=True) }}
 {% if view.export_formats %}{{ m.export_control(export_formats, base_url ~ '_export/', params.qs(page=none, size=none), oob=True) }}{% endif %}
 {{ m.bulk_bar(view, result, oob=True) }}
@@ -54,9 +55,9 @@
 <form id="bulk"{% if matching_enabled %} data-matching-scope="{{ params.qs(sort=none, dir=none, page=none, size=none) }}"{% if reset_bulk_selection|default(false) %} data-reset-bulk{% endif %}{% endif %}></form>
 {% endif %}
 {% if result.total == 0 %}
-{% set filtered = params.q or params.filters %}
+{% set filtered = params.q or params.filters or params.advanced %}
 {% if filtered %}
-{{ m.empty_state('inbox', gettext('No %(models)s match these filters', models=view.name_plural|lower), action=m.button(gettext('Reset filters'), 'secondary', href=(base_url ~ '?' ~ params.qs(q='', filters=(), page=1)) if params.preset else base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
+{{ m.empty_state('inbox', gettext('No %(models)s match these filters', models=view.name_plural|lower), action=m.button(gettext('Reset filters'), 'secondary', href=(base_url ~ '?' ~ params.qs(q='', filters=(), advanced=none, page=1)) if params.preset else base_url, attrs={'@click': '$event.preventDefault(); hxadminResetList()'}) if push_url else none, class='bg-surface') }}
 {% else %}
 {{ m.empty_state('inbox', gettext('No %(models)s yet', models=view.name_plural|lower), action=m.button(gettext('New %(model)s', model=view.name|lower), 'primary', icon='plus', href=admin.url(request, '/' ~ view.identity ~ '/new') ~ list_suffix|default('')) if push_url and view.allows_operation(request, 'create') else none, class='bg-surface') }}
 {% endif %}
