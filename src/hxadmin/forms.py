@@ -179,6 +179,16 @@ def build_schema(
     )
 
 
+def build_extra_schema(name: str, fields: Sequence[ExtraField]) -> type[BaseModel]:
+    """Build a form schema for inputs independent of mapped columns."""
+    definitions: dict[str, Any] = {field.name: _extra_definition(field) for field in fields}
+    return create_model(
+        name,
+        __config__=ConfigDict(extra="ignore", str_strip_whitespace=True),
+        **definitions,
+    )
+
+
 class FormError(Exception):
     """Raise from a save hook to reject a save with a message on `field` or the whole form."""
 

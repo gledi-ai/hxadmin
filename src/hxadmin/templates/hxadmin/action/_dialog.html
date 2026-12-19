@@ -1,0 +1,7 @@
+{% import "hxadmin/_macros.html" as m with context %}
+<div x-data="{ open: true, close() { if (!this.$refs.actionForm.classList.contains('htmx-request')) this.open = false; } }" @hxadmin-action-complete="open = false">
+  {% call m.dialog('action-form-dialog', declared.label, close='close()', size='lg', dismissible=False) %}
+    {% set modal = true %}
+    {% include 'hxadmin/action/_form.html' %}
+  {% endcall %}
+</div>

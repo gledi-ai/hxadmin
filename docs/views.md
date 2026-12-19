@@ -76,7 +76,9 @@ written so the hook can use values assigned by the database. It also receives
 validated `ExtraField` inputs from interactive forms. `on_table_delete(request,
 connection, obj)` runs before deleting the row. Use the supplied connection for
 additional statements in the same transaction. Row and bulk [actions](actions.md)
-receive the connection and mapped object or list of mapped objects.
+receive the connection and mapped object or list of mapped objects. Declare
+[action forms](actions.md#action-forms) with `ExtraField` values to receive typed
+inputs as keyword arguments alongside the connection and action targets.
 
 Yield a request-scoped connection from `engine.connect()` and let hxadmin commit
 generated writes. Stale-write protection is enabled for edit forms and list cells

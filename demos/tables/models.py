@@ -1,3 +1,5 @@
+from datetime import date
+
 from sqlalchemy.orm import DeclarativeBase, Mapped, column_property, relationship
 
 from demos.tables.tables import exchange_rates, metadata, products, stock_moves, warehouses
@@ -19,6 +21,7 @@ class Product(Base):
 
 class StockMove(Base):
     __table__ = stock_moves
+    moved_on: Mapped[date] = column_property(stock_moves.c.moved_on)
     product: Mapped[Product] = relationship()
     warehouse: Mapped[Warehouse] = relationship()
 

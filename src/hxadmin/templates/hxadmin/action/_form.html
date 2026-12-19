@@ -1,0 +1,18 @@
+{% import "hxadmin/_macros.html" as m with context %}
+<form method="post" action="{{ action_url }}" class="space-y-4"{% if modal %} x-ref="actionForm" data-action-form hx-post="{{ action_url }}" hx-target="{{ action_target }}" hx-sync="drop" hx-disable="findAll button"{% endif %}>
+  {% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  {% if matching_count is not none %}
+  <p class="text-sm text-fg-muted">{{ gettext('Run %(action)s on all %(count)s matching rows?', action=declared.label, count=matching_count) }}</p>
+  {% endif %}
+  {% if declared.confirm %}<p class="text-sm text-fg-muted">{{ declared.confirm }}</p>{% endif %}
+  {% if errors.form %}{{ m.alert(errors.form, 'danger') }}{% endif %}
+  {% set field_prefix = 'action.' %}
+  {% set created = true %}
+  {% for field in declared.fields %}
+    {% include 'hxadmin/form/_field.html' %}
+  {% endfor %}
+  {% call m.dialog_footer() %}
+    {% if modal %}{{ m.button(gettext('Cancel'), attrs={'@click': 'close()'}) }}{% else %}{{ m.button(gettext('Cancel'), href=back_url) }}{% endif %}
+    {{ m.button(gettext('Confirm'), 'primary', type='submit') }}
+  {% endcall %}
+</form>

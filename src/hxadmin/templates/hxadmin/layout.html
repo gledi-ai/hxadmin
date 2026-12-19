@@ -643,6 +643,12 @@
         detail: { message: evt.detail.ctx.confirm, submit: evt.detail.issueRequest, cancel: evt.detail.dropRequest },
       }));
     });
+    document.addEventListener("htmx:after:request", function (evt) {
+      const ctx = evt.detail.ctx;
+      if (ctx.sourceElement?.matches("[data-action-form]") && ctx.response.status < 400) {
+        ctx.sourceElement.dispatchEvent(new CustomEvent("hxadmin-action-complete", {bubbles: true}));
+      }
+    });
   </script>
   {% block head %}{% endblock %}
 </head>
@@ -790,5 +796,6 @@
     <button type="submit" :class="(confirm && confirm.danger) ? {{ m.button_classes('danger')|tojson|forceescape }} : {{ m.button_classes('primary')|tojson|forceescape }}">{{ gettext('Confirm') }}</button>
   </form>
   {% endcall %}
+  <div id="action-dialog"></div>
 </body>
 </html>

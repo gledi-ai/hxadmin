@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import ClassVar
 
@@ -14,7 +15,15 @@ from demos.tables.auth import DEMO_EMAIL, DEMO_PASSWORD, authenticate, current_u
 from demos.tables.models import ExchangeRate, Product, StockMove, Warehouse
 from demos.tables.seed import seed
 from demos.tables.tables import metadata
-from hxadmin import BadgeTone, HxAdmin, ModelView, define_audit_table
+from hxadmin import (
+    ActionResult,
+    BadgeTone,
+    ExtraField,
+    HxAdmin,
+    ModelView,
+    action,
+    define_audit_table,
+)
 
 DB_PATH = Path(__file__).parent / "demo.db"
 engine = create_async_engine(f"sqlite+aiosqlite:///{DB_PATH}")
@@ -128,6 +137,19 @@ class StockMoveView(ModelView[StockMove]):
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {
         "kind": {"receipt": "success", "shipment": "accent", "adjustment": "warning"}
     }
+
+    @action(
+        "reschedule",
+        icon="calendar",
+        audit=True,
+        confirm="Change the date of this stock movement?",
+        fields=(ExtraField("moved_on", "date", label="Movement date", required=True),),
+    )
+    async def reschedule(
+        self, request: Request, session: AsyncSession, obj: StockMove, *, moved_on: date
+    ) -> ActionResult:
+        obj.moved_on = moved_on
+        return ActionResult.message(f"Stock movement rescheduled to {moved_on}.")
 
 
 @admin.register

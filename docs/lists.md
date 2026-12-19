@@ -263,4 +263,6 @@ Below the table, "Showing 1–25 of 60" sits next to a Rows per page select (`pa
 
 Rows have checkboxes when the view has permitted bulk actions or `export_formats`. The selection toolbar shows a count, the available bulk actions, an Export menu when enabled, and a **Clear selection** button. The select-all checkbox shows an indeterminate state when some visible rows are checked. Sorting, paging, filtering, or running an action clears a selection of individual rows.
 
+Bulk [action forms](actions.md#action-forms) open a dialog for inputs and keep the selected records through validation retries.
+
 If an action [supports all matching rows](actions.md#actions-across-all-matching-pages), checking the whole page offers **Select all N matching rows** when there are results on other pages. Choose it to act on the current search, filters, and preset across pages. The confirmation shows how many rows match. Sorting and paging keep this selection. Changing the search, filters, or preset, clearing the selection, or completing an action resets it.

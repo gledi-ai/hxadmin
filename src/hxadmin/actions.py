@@ -1,12 +1,14 @@
 import inspect
+import keyword
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
+from pydantic import BaseModel
 from starlette.responses import Response
 
-from hxadmin.fields import label_for
+from hxadmin.fields import ExtraField, label_for
 from hxadmin.icons import check_icon
 from hxadmin.toasts import Toast, ToastLevel
 
@@ -30,6 +32,7 @@ class Action:
     icon: str | None = _DEFAULT_ICON
     audit: bool = False
     all_matching: bool = False
+    fields: tuple[ExtraField, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +71,13 @@ def action[F: ActionHandler](
     icon: str | None = _DEFAULT_ICON,
     audit: bool = False,
     all_matching: bool = False,
+    fields: Sequence[ExtraField] = (),
 ) -> Callable[[F], F]:
-    """Declare a `ModelView` coroutine method as a row action, or a bulk action with `bulk=True`.
+    """Declare a view's coroutine method as a row action, or a bulk action with `bulk=True`.
 
     Row handlers receive `(request, session, obj)`, bulk handlers `(request, session, objs)`.
     With `all_matching=True`, a bulk POST handler receives an async iterator of batches.
+    With `fields`, a POST action opens a form and receives validated values as keyword arguments.
     POST actions run over htmx; `method="GET"` actions are plain links / form submits so a
     returned download reaches the browser.
     """
@@ -84,6 +89,28 @@ def action[F: ActionHandler](
         raise ValueError(f"Action {name!r}: only POST actions can be audited")
     if all_matching and (not bulk or method != "POST"):
         raise ValueError(f"Action {name!r}: all_matching requires a bulk POST action")
+    fields = tuple(fields)
+    if fields and method != "POST":
+        raise ValueError(f"Action {name!r}: fields require a POST action")
+    names: set[str] = set()
+    for field in fields:
+        if not isinstance(field, ExtraField):
+            raise TypeError(f"Action {name!r}: fields must be ExtraField instances")
+        if (
+            not field.name.isidentifier()
+            or field.name.startswith("_")
+            or keyword.iskeyword(field.name)
+            or hasattr(BaseModel, field.name)
+        ):
+            raise ValueError(f"Action {name!r}: invalid field name {field.name!r}")
+        if field.name in names:
+            raise ValueError(f"Action {name!r}: duplicate field {field.name!r}")
+        if field.kind == "other" or (field.kind == "enum" and not field.choices):
+            raise ValueError(
+                f"Action {name!r}: field {field.name!r} requires a supported kind "
+                "and choices for enums"
+            )
+        names.add(field.name)
     check_icon(icon)
     spec = Action(
         name,
@@ -94,10 +121,18 @@ def action[F: ActionHandler](
         icon,
         audit,
         all_matching,
+        fields,
     )
 
     def decorate(func: F) -> F:
         _require_async(name, func)
+        if fields:
+            try:
+                inspect.signature(func).bind(None, None, None, None, **dict.fromkeys(names))
+            except TypeError as exc:
+                raise TypeError(
+                    f"Action {name!r}: handler must accept its declared fields: {exc}"
+                ) from exc
         setattr(func, ACTION_ATTR, spec)
         return func
 

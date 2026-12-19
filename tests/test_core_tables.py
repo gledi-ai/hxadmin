@@ -220,6 +220,37 @@ def core_admin(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
                     await self.restock(request, conn, product)
             return ActionResult.message("Restocked matching products")
 
+        @action("set-stock", audit=True, fields=(ExtraField("stock", "int", required=True),))
+        async def set_stock(
+            self, request: Request, conn: AsyncConnection, obj: Product, *, stock: int
+        ) -> ActionResult:
+            await conn.execute(
+                self.table.update().where(self.table.c.id == obj.sku).values(stock=stock)
+            )
+            if stock < 0:
+                raise FormError("Stock must be positive.", field="stock")
+            return ActionResult.message("Stock updated")
+
+        @action(
+            "adjust-stock",
+            bulk=True,
+            all_matching=True,
+            audit=True,
+            fields=(ExtraField("amount", "int", required=True),),
+        )
+        async def adjust_stock(
+            self,
+            request: Request,
+            conn: AsyncConnection,
+            batches: AsyncIterator[Sequence[Product]],
+            *,
+            amount: int,
+        ) -> ActionResult:
+            async for batch in batches:
+                for product in batch:
+                    await self.set_stock(request, conn, product, stock=product.quantity + amount)
+            return ActionResult.message("Adjusted stock")
+
     @admin.register
     class Labels(TableView):
         table = labels
@@ -370,6 +401,43 @@ def test_core_matching_action_audits_only_authorized_matches(
     history = client.get("/admin/products/_history/2").text
     assert "<strong>Restock matching</strong>" in history
     assert "No changes recorded" in client.get("/admin/products/_history/1").text
+
+
+def test_core_parameterized_actions_use_mapped_rows_and_connection(
+    core_admin: tuple[TestClient, Path],
+) -> None:
+    client, database = core_admin
+    headers = {"HX-Request": "true"}
+    row = "/admin/products/1/action/set-stock"
+    opened = client.post(row, data={"_action_form": "1"}, headers=headers)
+    assert opened.status_code == 200
+    assert 'name="action.stock"' in opened.text
+    invalid = client.post(row, data={"action.stock": "-1"}, headers=headers)
+    assert invalid.status_code == 422
+    assert "Stock must be positive." in invalid.text
+    assert "No changes recorded" in client.get("/admin/products/_history/1").text
+    assert client.post(row, data={"action.stock": "5"}, headers=headers).status_code == 200
+    assert "<strong>Set stock</strong>" in client.get("/admin/products/_history/1").text
+
+    bulk = "/admin/products/action/adjust-stock"
+    data = {"_all_matching": "1", "_list": "f.stock.min=5"}
+    opened = client.post(bulk, data={**data, "_action_form": "1"}, headers=headers)
+    assert opened.status_code == 200
+    assert "on all 2 matching rows?" in opened.text
+    assert (
+        client.post(bulk, data={**data, "action.amount": "2"}, headers=headers).status_code == 200
+    )
+    assert (
+        client.post(bulk, data={"pks": "1", "action.amount": "1"}, headers=headers).status_code
+        == 200
+    )
+    with closing(connect(database)) as conn:
+        assert conn.execute("select stock from products order by product_id").fetchall() == [
+            (8,),
+            (9,),
+            (12,),
+        ]
+    assert "<strong>Adjust stock</strong>" in client.get("/admin/products/_history/2").text
 
 
 def test_core_approvals_use_persisted_values(core_admin: tuple[TestClient, Path]) -> None:

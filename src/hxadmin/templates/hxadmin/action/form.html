@@ -1,0 +1,13 @@
+{% extends 'hxadmin/layout.html' %}
+{% import 'hxadmin/_macros.html' as m with context %}
+{% block title %}{{ declared.label }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ back_url }}" class="hover:underline">{{ view.name_plural }}</a> / {{ declared.label }}{% endblock %}
+{% block content %}
+<div class="max-w-lg space-y-4">
+  <h1 class="text-xl font-semibold">{{ declared.label }}</h1>
+  {% call m.card() %}
+    {% set modal = false %}
+    {% include 'hxadmin/action/_form.html' %}
+  {% endcall %}
+</div>
+{% endblock %}

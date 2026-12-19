@@ -154,6 +154,8 @@ For another backend, implement the async `FileStorage` protocol. `save(filename,
 
 Put an `ExtraField` in `form_fields` at the position where it should appear. Give it a unique name and a kind such as `"str"`, `"int"` or `"bool"`. hxadmin validates and converts the value on the server, then passes it to `on_save_form` in the `extra` mapping. Use `FormError` for business rules and cross-field validation.
 
+The same `ExtraField` definitions and custom widgets can declare inputs for [row and bulk action forms](actions.md#action-forms).
+
 This example uses the application's `hash_password` function to set a password on create and lets the admin leave it blank on edit.
 
 ```python

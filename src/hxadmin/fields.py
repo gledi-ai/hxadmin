@@ -101,7 +101,7 @@ class Field:
 
 @dataclass(frozen=True, slots=True)
 class ExtraField:
-    """An input on a model form whose value is passed to `on_save_form`."""
+    """An input independent of a mapped column, on a model form or action form."""
 
     name: str
     kind: FieldKind

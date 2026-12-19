@@ -20,6 +20,7 @@ from hxadmin import (
     ActionResult,
     BadgeTone,
     CustomFilter,
+    ExtraField,
     Field,
     FormError,
     FormRow,
@@ -278,6 +279,32 @@ class TaskView(DemoPermissions, ModelView[Task]):
             return ActionResult.message("Already at top priority.", level="warning")
         obj.priority -= 1
         return ActionResult.message(f"Priority raised to {obj.priority}.")
+
+    @action(
+        "set_priority",
+        label="Set priority",
+        icon="list-ordered",
+        bulk=True,
+        all_matching=True,
+        audit=True,
+        fields=(ExtraField("priority", "int", required=True, help_text="Choose 1 to 5."),),
+    )
+    async def set_priority(
+        self,
+        request: Request,
+        session: AsyncSession,
+        batches: AsyncIterator[Sequence[Task]],
+        *,
+        priority: int,
+    ) -> ActionResult:
+        if not 1 <= priority <= 5:
+            raise FormError("Choose a priority from 1 to 5.", field="priority")
+        count = 0
+        async for batch in batches:
+            for task in batch:
+                task.priority = priority
+            count += len(batch)
+        return ActionResult.message(f"Priority set to {priority} for {count} task(s).")
 
 
 @admin.page("/stats", title="Statistics", category="Reports", icon="chart-column")

@@ -484,13 +484,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view: ModelView[Any],
         declared: Action,
         target: Any,
+        values: Mapping[str, Any],
     ) -> ActionResult:
         handler = view.action_handler(declared.name)
         if declared.all_matching:
             transaction = session.get_transaction()
             with guard_commit(session, operation="a bulk action with all_matching enabled"):
                 async with aclosing(target) as batches:
-                    result = await handler(request, session, batches)
+                    result = await handler(request, session, batches, **values)
                     if await anext(batches, None) is not None:
                         raise RuntimeError("Consume every batch before returning from the action")
                     if session.get_transaction() != transaction:
@@ -504,12 +505,51 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     else view._mapped_record(target)
                 )
             async with _audit_action(request, session, view, declared, target):
-                result = await handler(request, session, mapped)
+                result = await handler(request, session, mapped, **values)
                 if not isinstance(result, ActionResult):
                     raise TypeError(f"expected ActionResult, got {type(result).__name__}")
         if not isinstance(result, ActionResult):
             raise TypeError(f"expected ActionResult, got {type(result).__name__}")
         return result
+
+    def _render_action_form(
+        request: Request,
+        view: ModelView[Any],
+        declared: Action,
+        data: FormData | QueryParams,
+        back: str,
+        detail_pk: str | None,
+        values: Mapping[str, Any],
+        errors: FormErrors,
+        matching_count: int | None,
+    ) -> Response:
+        hidden = [("_from", "detail" if detail_pk is not None else "list")]
+        if matching_count is not None:
+            hidden.extend((("_all_matching", "1"), ("_list", str(data["_list"]))))
+        elif declared.bulk:
+            pks = dict.fromkeys(pk for pk in data.getlist("pks") if isinstance(pk, str))
+            hidden.extend(("pks", pk) for pk in pks)
+        htmx = _is_htmx(request)
+        response = admin.render(
+            request,
+            "hxadmin/action/_dialog.html" if htmx else "hxadmin/action/form.html",
+            {
+                "view": view,
+                "declared": declared,
+                "hidden": hidden,
+                "action_url": request.url.path
+                + (f"?{request.url.query}" if request.url.query else ""),
+                "action_target": "#detail" if detail_pk is not None else "#list",
+                "back_url": back,
+                "matching_count": matching_count,
+                "values": values,
+                "errors": errors,
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if errors else status.HTTP_200_OK,
+        )
+        if htmx:
+            response.headers["HX-Retarget"] = "#action-dialog"
+        return response
 
     async def _run_action(
         request: Request,
@@ -518,8 +558,10 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         declared: Action,
         target: Any,
         detail_pk: str | None,
+        data: FormData | QueryParams,
         *,
         list_query: QueryParams | None = None,
+        matching_count: int | None = None,
     ) -> Response:
         """Run a handler, commit or roll back, and answer for htmx or a native submit.
 
@@ -534,14 +576,47 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             back = admin.url(request, f"/{view.identity}/{detail_pk}") + _list_suffix(
                 _originating_list_query(request)
             )
+        raw: dict[str, Any] = {}
+        values: dict[str, Any] = {}
+        if declared.fields:
+            if data.get("_action_form") == "1":
+                return _render_action_form(
+                    request,
+                    view,
+                    declared,
+                    data,
+                    back,
+                    detail_pk,
+                    raw,
+                    FormErrors(),
+                    matching_count,
+                )
+            raw = parse_form(declared.fields, cast(FormData, data), created=True, prefix="action.")
+            values, errors = validate(view._action_schemas[declared.name], raw)
+            if errors:
+                return _render_action_form(
+                    request, view, declared, data, back, detail_pk, raw, errors, matching_count
+                )
         try:
-            result = await _invoke_action(request, session, view, declared, target)
+            result = await _invoke_action(request, session, view, declared, target, values)
             await session.commit()
         except StarletteHTTPException:
             await _rollback(request, session)
             raise
-        except Exception:
+        except Exception as exc:
             await _rollback(request, session)
+            if declared.fields and isinstance(exc, FormError):
+                return _render_action_form(
+                    request,
+                    view,
+                    declared,
+                    data,
+                    back,
+                    detail_pk,
+                    raw,
+                    _save_errors(exc, declared.fields),
+                    matching_count,
+                )
             logger.exception("Action %r on %r failed", declared.name, view.identity)
             failed = Toast(_("%(action)s failed.", action=declared.label), "error")
             if _is_htmx(request):
@@ -1990,16 +2065,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view = _view(admin, request, identity)
         declared = _declared(view, name, request, bulk=True)
         data = await _action_input(request)
+        opening = bool(declared.fields) and data.get("_action_form") == "1"
         pks = list(dict.fromkeys(v for v in data.getlist("pks") if isinstance(v, str)))
         stmt = view.get_query(request)
         all_matching = data.get("_all_matching") == "1"
         if not declared.all_matching:
             if all_matching:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
-            objs = await _action_rows(request, session, view, declared, stmt, pks, lock=True)
+            objs = await _action_rows(request, session, view, declared, stmt, pks, lock=not opening)
             if not objs:
                 return _empty_action(request, view)
-            return await _run_action(request, session, view, declared, objs, None)
+            return await _run_action(request, session, view, declared, objs, None, data)
 
         query = None
         # Capture membership before the handler changes any fields used in the list filter.
@@ -2026,7 +2102,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 for key in pks:
                     keys.write(json.dumps(key) + "\n")
             keys.seek(0)
-            found = False
+            count = 0
             for lines in batched(keys, BULK_BATCH_SIZE, strict=False):
                 rows = await _action_rows(
                     request,
@@ -2037,13 +2113,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     [json.loads(line) for line in lines],
                     lock=False,
                 )
-                found |= bool(rows)
-            if not found:
+                count += len(rows)
+            if not count:
                 return _empty_action(request, view)
             keys.seek(0)
             batches = _action_batches(request, session, view, declared, stmt, keys)
             return await _run_action(
-                request, session, view, declared, batches, None, list_query=query
+                request,
+                session,
+                view,
+                declared,
+                batches,
+                None,
+                data,
+                list_query=query,
+                matching_count=count if all_matching else None,
             )
 
     @router.api_route("/{identity}/{pk}/action/{name}", methods=["GET", "POST"], name="row_action")
@@ -2057,17 +2141,20 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view = _view(admin, request, identity)
         declared = _declared(view, name, request, bulk=False)
         data = await _action_input(request)
+        opening = bool(declared.fields) and data.get("_action_form") == "1"
         obj = await _object(
             request,
             session,
             view,
             pk,
-            lock=declared.audit and isinstance(session, AsyncConnection),
+            lock=not opening and declared.audit and isinstance(session, AsyncConnection),
         )
         if not view._record_action_allowed(request, name, obj):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         from_detail = view.allows_operation(request, "view") and data.get("_from") != "list"
-        return await _run_action(request, session, view, declared, obj, pk if from_detail else None)
+        return await _run_action(
+            request, session, view, declared, obj, pk if from_detail else None, data
+        )
 
     @router.get("/{identity}/{pk}/edit", name="edit", response_class=HTMLResponse)
     async def edit_form(

@@ -48,7 +48,7 @@ class UserView(ModelView[User]):
         return ActionResult.message(f"Reset link sent to {email}.", level="info")
 ```
 
-`@action(name, *, label=None, bulk=False, confirm=None, method="POST", icon="zap")` marks a method as an action. `name` (letters, digits, `_` and `-`) is part of the action's URL and must be unique within the view; `label` defaults to the name capitalised, so `reset_password` shows as "Reset password". Handlers must be `async def`; anything else raises at registration.
+`@action(name, *, label=None, bulk=False, confirm=None, method="POST", icon="zap", audit=False, all_matching=False, fields=())` marks a method as an action. `name` (letters, digits, `_` and `-`) is part of the action's URL and must be unique within the view; `label` defaults to the name capitalised, so `reset_password` shows as "Reset password". Handlers must be `async def`; anything else raises at registration.
 
 Action buttons and menu items show the `zap` icon by default. Pass a Lucide icon name such as `icon="key-round"` to override it, or pass `icon=None` to hide it.
 
@@ -79,7 +79,78 @@ Bulk actions (`bulk=True`) appear in the selection toolbar once rows are checked
 
 `confirm` opens the shared confirmation dialog with that text before the action runs.
 
-### Actions across all matching pages
+## Action forms
+
+Declare inputs with `fields`, a sequence of `ExtraField` definitions. When the operator chooses the action, hxadmin opens a dialog containing those fields and any `confirm` text. The handler runs on submission and receives the validated values as keyword arguments matching the field names.
+
+```python
+from datetime import date
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+
+from hxadmin import ActionResult, ExtraField, ModelView, action
+from myapp.models import Task
+
+
+class TaskView(ModelView[Task]):
+    model = Task
+    audit_fields = ("due_date",)
+
+    @action(
+        "reschedule",
+        icon="calendar",
+        audit=True,
+        confirm="Change this task's due date?",
+        fields=(ExtraField("due_date", "date", required=True),),
+    )
+    async def reschedule(
+        self, request: Request, session: AsyncSession, obj: Task, *, due_date: date
+    ) -> ActionResult:
+        obj.due_date = due_date
+        return ActionResult.message(f"Rescheduled to {due_date}.")
+```
+
+Action fields use the same types, widgets, labels, choice lists, help text, required rules and custom `FormWidget` parsing and validation as [extra form fields](forms.md#form-only-fields). For example, an `int` field produces an `int`, a `decimal` produces a `Decimal`, and a `date` produces a `date`. Optional fields receive `None` when left blank, or `False` for an unchecked checkbox. A required checkbox must be checked. Field names must be unique Python identifiers accepted by the handler. Actions with fields must use `method="POST"`.
+
+### Bulk action forms
+
+The same `fields` argument works with `bulk=True` and `all_matching=True`. Operators enter the inputs once for the entire selection. A standard bulk handler receives its usual sequence of records, followed by the input keyword arguments. With `all_matching=True`, the handler receives batches and the same validated arguments for every batch.
+
+```python
+from collections.abc import AsyncIterator, Sequence
+
+from hxadmin import ActionResult, ExtraField, FormError, ModelView, action
+
+
+class TaskView(ModelView[Task]):
+    model = Task
+
+    @action(
+        "set_priority", bulk=True, all_matching=True,
+        fields=(ExtraField("priority", "int", required=True),),
+    )
+    async def set_priority(
+        self, request: Request, session: AsyncSession,
+        batches: AsyncIterator[Sequence[Task]], *, priority: int,
+    ) -> ActionResult:
+        if not 1 <= priority <= 5:
+            raise FormError("Choose a priority from 1 to 5.", field="priority")
+        count = 0
+        async for batch in batches:
+            for task in batch:
+                task.priority = priority
+            count += len(batch)
+        return ActionResult.message(f"Updated {count} tasks.")
+```
+
+If an input fails validation, the dialog stays open with its submitted values and field errors. Raise `FormError(message, field="field_name")` from the handler for application-specific validation, or omit `field` for a form-wide error. hxadmin rolls back the request's transaction and redisplays the form. Leave transaction control to hxadmin for changes that must roll back together.
+
+The action's ordinary permission checks apply both when opening the form and when submitting it. The checked keys or all-matching list query are carried through validation retries. For all-matching selection, membership is evaluated again at execution. With `audit=True`, the usual record changes are audited under the action name in the same transaction.
+
+On a `TableView`, the form works identically and the handler receives the request's `AsyncConnection` and mapped records. Use the connection for updates, followed by the same input keyword arguments.
+
+## Actions across all matching pages
 
 Use `all_matching=True` on a bulk POST action to offer **Select all matching rows**. The handler runs once and receives an async iterator of batches for both individually checked rows and all-matching selections.
 

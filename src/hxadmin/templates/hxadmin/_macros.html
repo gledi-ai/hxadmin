@@ -103,10 +103,12 @@
     {%- for action in matching_actions %}
       {%- set url = admin.url(request, '/' ~ view.identity ~ '/action/' ~ action.name) -%}
       {%- set question = gettext('Run %(action)s on all %(count)s matching rows?', action=action.label, count=result.total) -%}
+      {% set payload = {'_all_matching': '1', '_list': result.params.qs()} %}
+      {% if action.fields %}{% set _ = payload.update({'_action_form': '1'}) %}{% endif %}
       <button type="button" x-show="allMatching" class="{{ button_classes('secondary', 'sm') }}"
-              hx-post="{{ url }}" hx-target="#list"
-              hx-vals="{{ {'_all_matching': '1', '_list': result.params.qs()}|tojson|forceescape }}"
-              hx-confirm="{{ question }}{% if action.confirm %} {{ action.confirm }}{% endif %}">
+              hx-post="{{ url }}" hx-target="{{ '#action-dialog' if action.fields else '#list' }}"
+              hx-vals="{{ payload|tojson|forceescape }}"
+              {% if not action.fields %}hx-confirm="{{ question }}{% if action.confirm %} {{ action.confirm }}{% endif %}"{% endif %}>
         {% if action.icon %}{{ icon(action.icon, 'size-4 shrink-0') }}{% endif %}{{ action.label }}
       </button>
     {%- endfor %}
@@ -129,8 +131,10 @@
   {{ action.label }}
 {%- endset -%}
 {%- if action.method == "POST" -%}
-<button type="button" class="{{ class }}" hx-post="{{ url }}" hx-target="{{ '#detail' if origin == 'detail' else '#list' }}"
-        hx-vals="{{ {'_from': origin}|tojson|forceescape }}"{% if obj is none %} form="bulk"{% endif %}{% if action.confirm %} hx-confirm="{{ action.confirm }}"{% endif %}>{{ content }}</button>
+{%- set payload = {'_from': origin} -%}
+{%- if action.fields %}{% set _ = payload.update({'_action_form': '1'}) %}{% endif -%}
+<button type="button" class="{{ class }}" hx-post="{{ url }}" hx-target="{{ '#action-dialog' if action.fields else '#detail' if origin == 'detail' else '#list' }}"
+        hx-vals="{{ payload|tojson|forceescape }}"{% if obj is none %} form="bulk"{% endif %}{% if action.confirm and not action.fields %} hx-confirm="{{ action.confirm }}"{% endif %}>{{ content }}</button>
 {%- elif obj is none -%}
 <button type="submit" form="bulk" formmethod="get" formaction="{{ url }}" class="{{ class }}"{% if action.confirm %}
         @click="$event.preventDefault(); $dispatch('confirm', {message: {{ action.confirm|tojson|forceescape }}, submit: () => $el.form.requestSubmit($el)})"{% endif %}>{{ content }}</button>
@@ -334,11 +338,13 @@
 {%- set suffix = list_suffix|default('') -%}
 {%- set url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/action/' ~ action.name) ~ suffix -%}
 {%- if action.method == "POST" -%}
+{%- set payload = {'_from': origin} -%}
+{%- if action.fields %}{% set _ = payload.update({'_action_form': '1'}) %}{% endif -%}
 {{ menu_item(action.label, icon=action.icon, inset=inset, attrs={
     "hx-post": url,
-    "hx-target": "#detail" if origin == "detail" else "#list",
-    "hx-vals": {"_from": origin}|tojson|forceescape,
-    "hx-confirm": action.confirm,
+    "hx-target": "#action-dialog" if action.fields else "#detail" if origin == "detail" else "#list",
+    "hx-vals": payload|tojson|forceescape,
+    "hx-confirm": action.confirm if not action.fields else none,
 }) }}
 {%- else -%}
 {{ menu_item(action.label, icon=action.icon, inset=inset, href=url ~ (("&" if suffix else "?") ~ "_from=list" if origin == "list" else ""), attrs={

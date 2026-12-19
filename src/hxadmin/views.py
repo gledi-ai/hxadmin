@@ -27,7 +27,7 @@ from hxadmin.fields import (
 )
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
-from hxadmin.forms import build_schema
+from hxadmin.forms import build_extra_schema, build_schema
 from hxadmin.list_presets import ListPreset, resolve_list_presets
 from hxadmin.pk import pk_clauses_for, pk_string_for
 
@@ -235,6 +235,11 @@ class ModelView[T]:
                 self.list_edit_fields.pop(name, None)
         self.edit_schema: type[BaseModel] = build_schema(self._source, self.edit_fields)
         self.actions, self._action_attrs = self._collect_actions()
+        self._action_schemas = {
+            spec.name: build_extra_schema(f"{type(self).__name__}_{spec.name}Form", spec.fields)
+            for spec in self.actions.values()
+            if spec.fields
+        }
         self.row_actions = tuple(a for a in self.actions.values() if not a.bulk)
         self.bulk_actions = tuple(a for a in self.actions.values() if a.bulk)
         self.filters: tuple[Filter, ...] = resolve_filters(
