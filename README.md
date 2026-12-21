@@ -39,7 +39,7 @@ For native Core execution with an `AsyncConnection` and application-owned row ma
 
 To try [dynamic field permissions](docs/views.md#permissions-per-field), sign in to the ORM demo as `staff@example.com` to hide user emails or `grace@example.com` to see read-only task assignments and completed-task priority. The native Core admin demonstrates read-only SKUs and prices on products priced at 100 or more.
 
-To try audit history, edit a task in the ORM demo or a stock move in the Core table demo, then open **History** on its detail page. See the [audit history guide](docs/audit.md) to enable it in your app.
+To try audit history, edit a task in the ORM demo, a stock move in the inventory demo, or a product in the native Core admin. Open **History** on its detail page and choose **Reverse change** to review and undo an update. Open **Deleted records** from the list page to preview and restore a deleted record. See the [audit history guide](docs/audit.md) to enable these features in your app.
 
 To try [change approvals](docs/approvals.md), request a task due-date change as `grace@example.com`, then review it as `ada@example.com` in **Tasks → Change requests**. Both accounts use the password `demo`.
 

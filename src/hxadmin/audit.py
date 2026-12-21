@@ -60,6 +60,10 @@ def encode_values(values: Mapping[str, Any]) -> Snapshot:
     return jsonable_encoder(dict(values), custom_encoder={Decimal: str})
 
 
+def same_value(previous: Any, current: Any) -> bool:
+    return json.dumps(previous, sort_keys=True) == json.dumps(current, sort_keys=True)
+
+
 @contextmanager
 def guard_commit(session: Database, *, operation: str) -> Generator[None]:
     def before_commit(_: Any) -> None:
@@ -107,9 +111,7 @@ class AuditLog:
         changes = {}
         for name in before or after:
             previous, current = before.get(name), after.get(name)
-            if operation != "update" or json.dumps(previous, sort_keys=True) != json.dumps(
-                current, sort_keys=True
-            ):
+            if operation != "update" or not same_value(previous, current):
                 changes[name] = {"before": previous, "after": current}
         if changes:
             await session.execute(
@@ -144,3 +146,44 @@ class AuditLog:
         if before is not None:
             stmt = stmt.where(c.id < before)
         return (await session.execute(stmt)).mappings().all()
+
+    async def entry(
+        self, session: Database, identity: str, entry_id: int, *, lock: bool = False
+    ) -> RowMapping | None:
+        c = self.table.c
+        stmt = select(self.table).where(c.view_identity == identity, c.id == entry_id)
+        if lock:
+            stmt = stmt.with_for_update()
+        return (await session.execute(stmt)).mappings().one_or_none()
+
+    async def boundary(self, session: Database, identity: str, key: str) -> int:
+        c = self.table.c
+        stmt = select(func.max(c.id)).where(
+            c.view_identity == identity, c.record_key == key, c.operation.in_(("create", "delete"))
+        )
+        return (await session.scalar(stmt)) or 0
+
+    async def deleted(
+        self, session: Database, identity: str, *, before: int | None
+    ) -> Sequence[RowMapping]:
+        c = self.table.c
+        newer = self.table.alias()
+        # Only the most recent lifecycle event for a key can be recovered.
+        stmt = select(self.table).where(
+            c.view_identity == identity,
+            c.operation == "delete",
+            ~select(newer.c.id)
+            .where(
+                newer.c.view_identity == c.view_identity,
+                newer.c.record_key == c.record_key,
+                newer.c.id > c.id,
+            )
+            .exists(),
+        )
+        if before is not None:
+            stmt = stmt.where(c.id < before)
+        return (
+            (await session.execute(stmt.order_by(c.id.desc()).limit(HISTORY_PAGE_SIZE)))
+            .mappings()
+            .all()
+        )

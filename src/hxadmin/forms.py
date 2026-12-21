@@ -167,6 +167,7 @@ def build_schema(
     *,
     nullable_booleans: bool = False,
     custom_widgets: bool = True,
+    strip_whitespace: bool = True,
 ) -> type[BaseModel]:
     """Build a pydantic model validating raw form values for the given fields."""
     columns = model.c if isinstance(model, Table) else cast(Mapper[Any], inspect(model)).columns
@@ -188,7 +189,7 @@ def build_schema(
             )
     return create_model(
         f"{model.name if isinstance(model, Table) else model.__name__}Form",
-        __config__=ConfigDict(extra="ignore", str_strip_whitespace=True),
+        __config__=ConfigDict(extra="ignore", str_strip_whitespace=strip_whitespace),
         **definitions,
     )
 

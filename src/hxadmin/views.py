@@ -63,6 +63,8 @@ class ModelView[T]:
     detail_columns: ClassVar[tuple[str, ...]] = ()
     related_create: ClassVar[tuple[str, ...]] = ()
     audit_fields: ClassVar[tuple[str, ...]] = ()
+    can_restore: ClassVar[bool] = False
+    can_reverse: ClassVar[bool] = False
     approval_fields: ClassVar[tuple[str, ...]] = ()
     searchable: ClassVar[tuple[str, ...]] = ()
     sortable: ClassVar[tuple[str, ...]] = ()
@@ -259,6 +261,9 @@ class ModelView[T]:
             for name in protected:
                 self.list_edit_fields.pop(name, None)
         self.edit_schema: type[BaseModel] = build_schema(self._source, self.edit_fields)
+        if (self.can_restore or self.can_reverse) and not self.audit_fields:
+            raise ValueError(f"{owner}: recovery requires audit_fields")
+        self.restore_fields, self.reversal_fields = self._recovery_fields()
         self.actions, self._action_attrs = self._collect_actions()
         self._action_schemas = {
             spec.name: build_extra_schema(f"{type(self).__name__}_{spec.name}Form", spec.fields)
@@ -292,6 +297,61 @@ class ModelView[T]:
             return tuple(self.fields[name] for name in names)
         except KeyError as exc:
             raise ValueError(f"{type(self).__name__}: unknown field {exc.args[0]!r}") from None
+
+    def _recovery_fields(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        if not (self.can_restore or self.can_reverse):
+            return (), ()
+        source = self._source
+        if isinstance(source, Table):
+            columns, version = source.c, None
+            mapper = None
+        else:
+            mapper = inspect(source, raiseerr=True)
+            columns, version = mapper.columns, mapper.version_id_col
+        writable = set()
+        unsafe = {
+            field.name
+            for field in (*self.form_fields, *self.writable_fields)
+            if isinstance(field, FileField)
+            or (isinstance(field, Field) and field.widget == "password")
+        }
+        for field in self.writable_fields:
+            if field.name in unsafe or field.readonly:
+                continue
+            if isinstance(field, Field):
+                writable.add(field.name)
+            elif (
+                isinstance(field, RelationField)
+                and not field.multiple
+                and mapper is not None
+                and not mapper.relationships[field.name].viewonly
+            ):
+                writable.update(field.fk_columns)
+        restore, reverse = [], []
+        for name, column in columns.items():
+            field = self.fields[name]
+            if not isinstance(column, Column) or column is version or column.computed is not None:
+                continue
+            supported = (
+                isinstance(field, Field)
+                and field.kind != "other"
+                and name not in unsafe
+                and not (column.identity and column.identity.always)
+            )
+            if self.can_restore:
+                if not supported:
+                    raise ValueError(f"{type(self).__name__}: cannot restore column {name!r}")
+                restore.append(name)
+            if (
+                self.can_reverse
+                and supported
+                and isinstance(field, Field)
+                and not field.primary_key
+                and name in writable
+                and name in self.audit_fields
+            ):
+                reverse.append(name)
+        return tuple(restore), tuple(reverse)
 
     def _resolve_approval_fields(self) -> tuple[Field, ...]:
         if not self.approval_fields:
@@ -772,6 +832,32 @@ class ModelView[T]:
     def is_history_allowed(self, request: Request) -> bool:
         """Whether a user with access to the record may read its audit history."""
         return True
+
+    def is_restore_allowed(self, request: Request, values: Mapping[str, Any]) -> bool:
+        """Authorize a deleted row's snapshot before its values can be shown or restored."""
+        return type(self).get_query is ModelView.get_query
+
+    def is_reverse_allowed(self, request: Request, obj: T) -> bool:
+        """Whether an editable record may have an audit entry reversed."""
+        return True
+
+    def allows_restore(self, request: Request) -> bool:
+        return (
+            self.can_restore
+            and self.allows_operation(request, "view")
+            and self.allows_operation(request, "create")
+            and self.is_history_allowed(request)
+        )
+
+    def allows_reverse(self, request: Request, obj: Any) -> bool:
+        return (
+            self.can_reverse
+            and self.allows_operation(request, "view")
+            and self.allows_operation(request, "edit")
+            and self.is_history_allowed(request)
+            and self._record_operation_allowed(request, "edit", obj)
+            and self.is_reverse_allowed(request, self._mapped_record(obj))
+        )
 
     def is_operation_allowed(self, request: Request, operation: ModelOperation) -> bool:
         """Whether the current user may use an enabled built-in operation."""

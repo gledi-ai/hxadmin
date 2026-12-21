@@ -1,0 +1,22 @@
+{% extends "hxadmin/layout.html" %}
+{% import "hxadmin/_macros.html" as m with context %}
+{% block title %}{{ gettext('Deleted records') }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ list_url }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
+{% block content %}
+<h1 class="mb-4 text-xl font-semibold">{{ gettext('Deleted records') }} · {{ view.name_plural }}</h1>
+{% call m.card() %}
+<div class="overflow-x-auto">
+  <table class="w-full text-left text-sm">
+    <thead><tr><th class="px-3 py-2" scope="col">{{ gettext('Record') }}</th><th class="px-3 py-2" scope="col">{{ gettext('Deleted') }}</th><th class="px-3 py-2" scope="col">{{ gettext('Deleted by') }}</th><th scope="col"><span class="sr-only">{{ gettext('Actions') }}</span></th></tr></thead>
+    <tbody>
+      {% for entry, label in entries %}
+      <tr class="border-t border-border"><td class="px-3 py-2 break-words">{% if label %}<div class="font-medium">{{ label }}</div><span class="text-fg-muted">{{ entry.record_key }}</span>{% else %}{{ entry.record_key }}{% endif %}</td><td class="px-3 py-2">{{ entry.occurred_at.strftime('%Y-%m-%d %H:%M UTC') }}</td><td class="px-3 py-2 break-words">{{ entry.actor_id }}</td><td class="px-3 py-2 text-right">{{ m.button(gettext('Restore'), 'secondary', href=admin.url(request, '/' ~ view.identity ~ '/_restore/' ~ entry.id)) }}</td></tr>
+      {% else %}
+      <tr><td colspan="4" class="px-3 py-8 text-center text-fg-muted">{{ gettext('No recoverable records.') }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endcall %}
+{% if next_url %}<div class="mt-4">{{ m.button(gettext('Load older changes'), 'secondary', href=next_url) }}</div>{% endif %}
+{% endblock %}

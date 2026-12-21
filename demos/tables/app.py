@@ -159,6 +159,8 @@ class StockMoveView(ModelView[StockMove]):
     model = StockMove
     prevent_stale_writes = True
     audit_fields = ("product_id", "warehouse_id", "kind", "quantity", "moved_on")
+    can_restore = True
+    can_reverse = True
     name = "Stock move"
     category = "Inventory"
     icon = "arrow-left-right"
@@ -230,6 +232,8 @@ class CoreProductView(TableView[ProductRecord]):
     import_match_fields = ("sku",)
     import_update_columns = ("name", "price")
     audit_fields = ("name", "price", "currency")
+    can_restore = True
+    can_reverse = True
 
     def map_row(self, row: Mapping[str, Any]) -> ProductRecord:
         return ProductRecord(row["sku"], row["name"], row["price"], row["currency"])

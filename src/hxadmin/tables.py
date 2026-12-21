@@ -74,6 +74,9 @@ class TableView[T = SimpleNamespace](ModelView[T]):
         """Select the table's columns, optionally narrowed to records visible to the request."""
         return select(self.table)
 
+    def is_restore_allowed(self, request: Request, values: Mapping[str, Any]) -> bool:
+        return type(self).get_query is TableView.get_query
+
     def map_row(self, row: Mapping[str, Any]) -> T:
         """Map persisted values by column key to the object received by application hooks."""
         return cast(T, SimpleNamespace(**row))

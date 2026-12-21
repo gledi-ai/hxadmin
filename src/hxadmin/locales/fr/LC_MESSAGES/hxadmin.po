@@ -939,3 +939,78 @@ msgstr "Le filtre avancé est trop long."
 
 msgid "Value"
 msgstr "Valeur"
+
+msgid "Actions"
+msgstr "Actions"
+
+msgid "Audit entry"
+msgstr "Entrée d’audit"
+
+msgid "Change reversed."
+msgstr "Modification annulée."
+
+msgid "Confirm restoration"
+msgstr "Confirmer la restauration"
+
+msgid "Confirm reversal"
+msgstr "Confirmer l’annulation"
+
+msgid "Current"
+msgstr "Actuel"
+
+msgid "Deleted"
+msgstr "Supprimé"
+
+msgid "Deleted by"
+msgstr "Supprimé par"
+
+msgid "Deleted records"
+msgstr "Enregistrements supprimés"
+
+msgid "No recoverable records."
+msgstr "Aucun enregistrement récupérable."
+
+msgid "Record restored."
+msgstr "Enregistrement restauré."
+
+msgid "Restore"
+msgstr "Restaurer"
+
+msgid "Restore record"
+msgstr "Restaurer l’enregistrement"
+
+msgid "Restored"
+msgstr "Restauré"
+
+msgid "Reverse audit entry"
+msgstr "Annuler une entrée d’audit"
+
+msgid "Reverse change"
+msgstr "Annuler la modification"
+
+msgid "Reversed"
+msgstr "Annulé"
+
+msgid "Saving would change the previewed values."
+msgstr "L’enregistrement modifierait les valeurs prévisualisées."
+
+msgid "Submit for approval"
+msgstr "Soumettre pour approbation"
+
+msgid "The historical value is no longer valid."
+msgstr "La valeur historique n’est plus valide."
+
+msgid "The historical values are no longer valid."
+msgstr "Les valeurs historiques ne sont plus valides."
+
+msgid "The historical values conflict with existing data."
+msgstr "Les valeurs historiques sont incompatibles avec les données existantes."
+
+msgid "The record or its history changed. Open a new preview."
+msgstr "L’enregistrement ou son historique a changé. Ouvrez un nouvel aperçu."
+
+msgid "This audit entry can no longer be applied."
+msgstr "Cette entrée d’audit ne peut plus être appliquée."
+
+msgid "This reversal requires approval before it can take effect."
+msgstr "Cette annulation doit être approuvée avant de prendre effet."

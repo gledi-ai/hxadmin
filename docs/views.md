@@ -97,6 +97,8 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 | `detail_columns` | all columns and relations | Fields on the detail page |
 | `related_create` | `()` | One-to-many detail tabs that can create child records |
 | `audit_fields` | `()` | Mapped columns to track in [Audit history](audit.md) |
+| `can_restore` | `False` | Recover deleted records from [audit history](audit.md#restore-deleted-records) |
+| `can_reverse` | `False` | Reverse historical updates from [audit history](audit.md#reverse-a-change) |
 | `approval_fields` | `()` | Audited scalar fields that require [a change request](approvals.md) on existing records |
 | `searchable` | `()` | Columns and [to-one relation paths](lists.md#searching-and-sorting-related-records) searched by `?q=` (case-insensitive substring) |
 | `sortable` | direct columns in `list_columns` | Columns and [to-one relation paths](lists.md#searching-and-sorting-related-records) accepted by `?sort=` |

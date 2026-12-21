@@ -105,6 +105,8 @@ from hxadmin.query import (
     view_rows_by_key,
     with_relations,
 )
+from hxadmin.recovery import reversal_values
+from hxadmin.recovery_routes import build_recovery_router
 from hxadmin.saved_views import LABEL_MAX, SavedView
 from hxadmin.tables import TableView
 from hxadmin.toasts import Toast, hx_trigger
@@ -233,6 +235,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
     audit = admin._audit
     if admin._approvals is not None and audit is not None:
         router.include_router(build_approval_router(admin, admin._approvals, audit))
+    if audit is not None:
+        router.include_router(build_recovery_router(admin, audit))
 
     saved_views = admin._saved_views
 
@@ -2016,6 +2020,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     for name in view.audit_fields
                     if view._field_visible(request, "view", name, obj)
                 ],
+                "reversible_ids": await session.run_sync(
+                    lambda _: {
+                        entry.id
+                        for entry in entries[:HISTORY_PAGE_SIZE]
+                        if reversal_values(request, view, obj, entry) is not None
+                    }
+                )
+                if view.can_reverse
+                else set(),
             },
         )
 
@@ -2553,6 +2566,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "delete"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        audit_fields = tuple(dict.fromkeys((*view.audit_fields, *view.restore_fields)))
         audit_context = None
         label = ""
         try:
@@ -2563,7 +2577,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     view,
                     pk,
                     record_operation="delete",
-                    lock=view.prevent_stale_writes,
+                    lock=view.prevent_stale_writes or view.can_restore,
                 )
                 label = view._safe_record_label(request, obj)
                 if not await cast(TableView[Any], view)._delete(session, request, obj):
@@ -2575,19 +2589,31 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                         identity=view.identity,
                         key=view.pk_of(obj),
                         operation="delete",
-                        before=view._record_snapshot(obj, view.audit_fields),
+                        before=view._record_snapshot(obj, audit_fields),
                         after={},
                     )
             else:
-                obj = await _object(request, session, view, pk, record_operation="delete")
+                obj = await _object(
+                    request, session, view, pk, record_operation="delete", lock=view.can_restore
+                )
                 label = await session.run_sync(lambda _: view._safe_record_label(request, obj))
                 if audit is not None and view.audit_fields:
                     actor_id = await session.run_sync(
                         lambda _: audit.actor_id(request.state.hxadmin_user)
                     )
-                    before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
+                    before = await session.run_sync(lambda _: snapshot(obj, audit_fields))
                     audit_context = actor_id, view.pk_of(obj), before
-                await view.on_delete(request, session, obj)
+                transaction = session.get_transaction()
+                with (
+                    guard_commit(session, operation="an audited deletion")
+                    if view.can_restore
+                    else nullcontext()
+                ):
+                    await view.on_delete(request, session, obj)
+                    if view.can_restore and session.get_transaction() is not transaction:
+                        raise RuntimeError(
+                            "Leave transaction control for recoverable deletes to hxadmin"
+                        )
                 await session.delete(obj)
                 if audit is not None and audit_context is not None:
                     actor_id, record_key, before = audit_context
@@ -2615,7 +2641,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             ) from None
         except Exception as exc:
             await _rollback(request, session)
-            if isinstance(session, AsyncConnection) and concurrent_write(exc):
+            if (isinstance(session, AsyncConnection) or view.can_restore) and concurrent_write(exc):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT, detail=_edit_conflict_message()
                 ) from None

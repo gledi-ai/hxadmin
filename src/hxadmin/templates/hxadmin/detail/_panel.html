@@ -51,7 +51,10 @@
 {% set tabs.items = tabs.items + [('related-tab-' ~ field.name, 'related-panel-' ~ field.name, field.label, url)] %}
 {% if field.name == active_collection %}{% set tabs.active = 'related-tab-' ~ field.name %}{% endif %}
 {% endfor %}
-{% if history_url %}{% set tabs.items = tabs.items + [('history-tab', 'history-panel', gettext('History'), history_url)] %}{% endif %}
+{% if history_url %}
+{% set tabs.items = tabs.items + [('history-tab', 'history-panel', gettext('History'), history_url)] %}
+{% if active_collection == 'history' and tabs.active is none %}{% set tabs.active = 'history-tab' %}{% endif %}
+{% endif %}
 {% if tabs.items %}
 {% set active_tab = tabs.active or tabs.items[0][0] %}
 <div class="mt-6" x-data="{ tab: {{ active_tab|tojson|forceescape }} }">

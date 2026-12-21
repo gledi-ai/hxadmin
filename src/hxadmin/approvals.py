@@ -12,6 +12,14 @@ type ApprovalDecision = Literal["approved", "rejected"]
 APPROVAL_PAGE_SIZE = 25
 
 
+def request_baseline(entry: RowMapping) -> tuple[Mapping[str, Any], int | None, str | None]:
+    # Existing requests store a field map. A reversal also carries its source audit ID.
+    baseline = entry.baseline
+    if isinstance(baseline, list):
+        return baseline[1], baseline[0], baseline[2]
+    return baseline, None, None
+
+
 def define_approval_table(
     metadata: MetaData, *, name: str = "hxadmin_approval", schema: str | None = None
 ) -> Table:
@@ -64,6 +72,8 @@ class ChangeRequests:
         baseline: Mapping[str, Any],
         values: Mapping[str, Any],
         audit_revision: int,
+        reversal_id: int | None = None,
+        reversal_token: str | None = None,
     ) -> int:
         result = await session.execute(
             self.table.insert().values(
@@ -72,7 +82,9 @@ class ChangeRequests:
                 requester_id=requester_id,
                 requested_at=datetime.now(UTC),
                 reason=reason,
-                baseline=dict(baseline),
+                baseline=dict(baseline)
+                if reversal_id is None
+                else [reversal_id, dict(baseline), reversal_token],
                 values=dict(values),
                 audit_revision=audit_revision,
                 state="pending",

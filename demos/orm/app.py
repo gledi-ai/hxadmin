@@ -2,7 +2,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, ClassVar
+from typing import Annotated, Any, ClassVar
 
 from fastapi import Depends, FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -211,6 +211,8 @@ class TaskView(DemoPermissions, ModelView[Task]):
     )
     audit_fields = ("title", "status", "priority", "due_date", "assignee_id")
     approval_fields = ("due_date",)
+    can_restore = True
+    can_reverse = True
     category = "Work"
     icon = "list-checks"
     list_columns = ("title", "status", "priority", "due_date", "project", "assignee")
@@ -257,6 +259,10 @@ class TaskView(DemoPermissions, ModelView[Task]):
         if request.state.hxadmin_user.email == TASK_OPERATOR_EMAIL:
             return operation in ("view", "edit")
         return super().is_operation_allowed(request, operation)
+
+    def is_restore_allowed(self, request: Request, values: Mapping[str, Any]) -> bool:
+        # The scoped task operator cannot create records. Other creators see all projects.
+        return self.allows_operation(request, "create")
 
     def is_record_action_allowed(self, request: Request, name: str, obj: Task) -> bool:
         user = request.state.hxadmin_user

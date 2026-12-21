@@ -14,7 +14,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from hxadmin.approvals import APPROVAL_PAGE_SIZE, ApprovalDecision, ChangeRequests
+from hxadmin.approvals import APPROVAL_PAGE_SIZE, ApprovalDecision, ChangeRequests, request_baseline
 from hxadmin.audit import AuditLog, encode_values, guard_commit
 from hxadmin.concurrency import concurrent_write
 from hxadmin.deps import Database
@@ -31,6 +31,7 @@ from hxadmin.forms import (
 from hxadmin.i18n import gettext as _
 from hxadmin.pk import INT64_MAX
 from hxadmin.query import fetch_one, view_rows_by_key
+from hxadmin.recovery import apply_plan, plan_recovery, requires_approval
 from hxadmin.tables import TableView
 from hxadmin.toasts import Toast
 from hxadmin.users import refresh_user
@@ -71,7 +72,8 @@ async def _target(
 
 
 def _can_read_proposal(request: Request, view: ModelView[Any], obj: Any, entry: RowMapping) -> bool:
-    return all(
+    _, reversal_id, _token = request_baseline(entry)
+    return (reversal_id is None or view.is_history_allowed(request)) and all(
         view._field_visible(request, "view", name, obj)
         and view._field_visible(request, "edit", name, obj)
         for name in entry["values"]
@@ -303,6 +305,7 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
     ) -> HTMLResponse:
         view, entry, obj, actor = await review_target(request, session, identity, request_id)
         path = review_path.format(identity=identity, request_id=request_id)
+        baseline, reversal_id, _token = request_baseline(entry)
         response = admin.render(
             request,
             "hxadmin/approvals/review.html",
@@ -310,8 +313,11 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                 "view": view,
                 "obj": obj,
                 "entry": entry,
+                "baseline": baseline,
+                "reversal_id": reversal_id,
                 "can_review": entry.state == "pending" and entry.requester_id != actor,
-                "can_approve": all(
+                "can_approve": (reversal_id is None or view.allows_reverse(request, obj))
+                and all(
                     view._field_editable(request, "edit", name, obj) for name in entry["values"]
                 ),
                 "record_url": admin.url(request, f"/{identity}/{entry.record_key}"),
@@ -350,13 +356,31 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                     not view._field_editable(request, "edit", name, obj) for name in entry["values"]
                 ):
                     raise HTTPException(status.HTTP_403_FORBIDDEN)
+                expected, reversal_id, reversal_token = request_baseline(entry)
                 baseline = await session.run_sync(
-                    lambda _: view._record_snapshot(obj, view.approval_fields)
+                    lambda _: view._record_snapshot(
+                        obj, tuple(expected) if reversal_id is not None else view.approval_fields
+                    )
                 )
                 revision = await audit.revision(session, identity, entry.record_key)
-                stale = baseline != entry.baseline or revision != entry.audit_revision
+                stale = baseline != expected or revision != entry.audit_revision
                 if stale:
                     await store.mark_stale(session, request_id)
+                elif reversal_id is not None:
+                    plan = await plan_recovery(
+                        audit, request, session, view, reversal_id, restoring=False, lock=True
+                    )
+                    if plan.token != reversal_token:
+                        stale = True
+                        await store.mark_stale(session, request_id)
+                    elif plan.values != entry["values"] or not requires_approval(view, plan):
+                        raise FormError(
+                            _("The proposed values are no longer valid. Submit a new request.")
+                        )
+                    else:
+                        await apply_plan(
+                            admin, audit, request, session, view, plan, actor=actor, approved=True
+                        )
                 else:
                     await _apply_request(admin, audit, request, session, view, entry, obj, actor)
             with CancelScope(shield=True):
