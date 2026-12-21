@@ -241,3 +241,23 @@
   outline: 2px solid var(--color-ring);
   outline-offset: -2px;
 }
+
+.hx-report {
+  container-type: inline-size;
+}
+
+.hx-report-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@container (min-width: 40rem) {
+  .hx-report-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .hx-report-grid > section {
+    grid-column: span var(--hx-report-span);
+  }
+}

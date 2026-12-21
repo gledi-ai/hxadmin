@@ -14,6 +14,8 @@ PACKAGE_DATA = [
     "templates/hxadmin/detail.html",
     "templates/hxadmin/detail/_panel.html",
     "templates/hxadmin/page.html",
+    "templates/hxadmin/report.html",
+    "templates/hxadmin/components/report.html",
     "templates/hxadmin/login.html",
     "static/hxadmin.css",
     "static/vendor/htmx.min.js",

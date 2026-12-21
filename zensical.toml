@@ -16,6 +16,7 @@ nav = [
   { "Audit history" = "audit.md" },
   { "Change approvals" = "approvals.md" },
   { "Custom pages" = "pages.md" },
+  { "Dashboards and reporting" = "dashboards.md" },
   { "Export" = "export.md" },
   { "CSV import" = "import.md" },
   { "Templates and theming" = "templates.md" },

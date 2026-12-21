@@ -674,8 +674,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         request: Request,
         session: Annotated[Database, Depends(admin.current_database)],
     ) -> HTMLResponse:
-        groups = await build_dashboard(admin, request, session)
-        return admin.render(request, "hxadmin/dashboard.html", {"dashboard": groups})
+        config = admin.dashboard
+        context: dict[str, Any] = {}
+        if config is not None:
+            context["report_widgets"] = await config.load(admin, request, session)
+        context["dashboard"] = (
+            await build_dashboard(admin, request, session)
+            if config is None or config.include_model_cards
+            else []
+        )
+        return admin.render(request, "hxadmin/dashboard.html", context)
 
     @router.get("/_palette", name="palette", response_class=HTMLResponse)
     async def palette(

@@ -12,6 +12,9 @@
 {%- endmacro %}
 {% block content %}
 <h1 class="mb-6 text-xl font-semibold">{{ gettext("Dashboard") }}</h1>
+{% if report_widgets is defined %}
+{{ m.report_dashboard(report_widgets) }}
+{% endif %}
 {% for group in dashboard %}
 <section class="mb-8">
   {% if group.label %}<h2 class="mb-3 text-sm font-medium text-fg-muted">{{ group.label }}</h2>{% endif %}
@@ -20,7 +23,7 @@
   </div>
 </section>
 {% endfor %}
-{% if not dashboard %}
+{% if not dashboard and report_widgets is not defined %}
 <p class="text-fg-muted">{{ gettext('No models registered.') }}</p>
 {% endif %}
 {% endblock %}

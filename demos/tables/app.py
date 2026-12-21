@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from fastapi import FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncSession,
@@ -25,12 +26,17 @@ from demos.tables.tables import metadata, products
 from hxadmin import (
     ActionResult,
     BadgeTone,
+    Chart,
+    Dashboard,
+    DataTable,
     ExtraField,
     FieldAccess,
     FieldOperation,
     FieldPermission,
     HxAdmin,
+    MetricCard,
     ModelView,
+    ReportContext,
     TableView,
     action,
     define_audit_table,
@@ -40,6 +46,47 @@ DB_PATH = Path(__file__).parent / "demo.db"
 engine = create_async_engine(f"sqlite+aiosqlite:///{DB_PATH}")
 sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
 audit_table = define_audit_table(metadata)
+
+
+def movement_total(ctx: ReportContext) -> Select[Any]:
+    moves = ctx.scope("stockmove", "quantity")
+    return select(func.coalesce(func.sum(moves.c.quantity), 0))
+
+
+def movement_history(ctx: ReportContext) -> Select:
+    moves = ctx.scope("stockmove", "moved_on", "quantity")
+    return (
+        select(moves.c.moved_on.label("label"), func.sum(moves.c.quantity).label("value"))
+        .group_by(moves.c.moved_on)
+        .order_by(moves.c.moved_on)
+    )
+
+
+def recent_moves(ctx: ReportContext) -> Select[Any]:
+    moves = ctx.scope("stockmove", "id", "moved_on", "kind", "quantity")
+    return select(moves).order_by(moves.c.moved_on.desc(), moves.c.id.desc()).limit(10)
+
+
+inventory_dashboard = Dashboard(
+    (
+        MetricCard("Net stock movement", movement_total, icon="package", span=6),
+        MetricCard(
+            "Stock movements",
+            lambda ctx: select(func.count()).select_from(ctx.scope("stockmove")),
+            icon="arrow-left-right",
+            span=6,
+            href="/stockmove/",
+        ),
+        Chart("Daily net movement", movement_history, kind="line"),
+        DataTable(
+            "Recent stock movements",
+            recent_moves,
+            columns={"moved_on": "Date", "kind": "Kind", "quantity": "Quantity"},
+            span=6,
+        ),
+    ),
+    include_model_cards=True,
+)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -75,6 +122,7 @@ admin = HxAdmin(
     logout_url="/logout",
     audit_table=audit_table,
     audit_actor=lambda user: user["email"],
+    dashboard=inventory_dashboard,
 )
 LOGIN_NOTE = f"Demo account: {DEMO_EMAIL}, password {DEMO_PASSWORD!r}."
 
@@ -195,10 +243,25 @@ class ExchangeRateView(ModelView[ExchangeRate]):
     default_sort = ("currency", "asc")
 
 
+admin.add_dashboard("/reports", inventory_dashboard, title="Stock reports", icon="chart-column")
+
+
 # A native Core view of the same product table uses a request-scoped connection.
 async def get_connection() -> AsyncIterator[AsyncConnection]:
     async with engine.connect() as connection:
         yield connection
+
+
+def catalog_by_currency(ctx: ReportContext) -> Select:
+    rows = ctx.scope("products", "currency")
+    return select(rows.c.currency.label("label"), func.count().label("value")).group_by(
+        rows.c.currency
+    )
+
+
+def catalog_rows(ctx: ReportContext) -> Select[Any]:
+    rows = ctx.scope("products", "sku", "name", "price", "currency")
+    return select(rows).order_by(rows.c.sku).limit(10)
 
 
 core_admin = HxAdmin(
@@ -211,6 +274,23 @@ core_admin = HxAdmin(
     logout_url="/logout",
     audit_table=audit_table,
     audit_actor=lambda user: user["email"],
+    dashboard=Dashboard(
+        (
+            MetricCard(
+                "Products",
+                lambda ctx: select(func.count()).select_from(ctx.scope("products")),
+                icon="package",
+                href="/products/",
+                span=6,
+            ),
+            Chart("Products by currency", catalog_by_currency),
+            DataTable(
+                "Product catalog",
+                catalog_rows,
+                columns={"sku": "SKU", "name": "Name", "price": "Price", "currency": "Currency"},
+            ),
+        ),
+    ),
 )
 
 

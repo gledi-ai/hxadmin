@@ -116,3 +116,5 @@ Writes to custom pages get the same [cross-site protection](auth.md#cross-site-r
 ## Components
 
 A page body is regular admin-shell content, so it can use the component macros — `stat`, `card`, `badge`, `button`, `empty_state` and the rest — the same way a built-in template does; see [Templates and theming](templates.md#components).
+
+For dashboards composed in Python, see [Dashboards and reporting](dashboards.md). You can also load the same dashboard configuration inside a custom page and render it with `m.report_dashboard(widgets)`.

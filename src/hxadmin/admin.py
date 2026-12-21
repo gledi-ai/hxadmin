@@ -27,6 +27,7 @@ from starlette.routing import BaseRoute
 from hxadmin.approvals import ChangeRequests
 from hxadmin.audit import AuditLog
 from hxadmin.components import date_format, date_picker_locales, display_value, html_attrs, pick
+from hxadmin.dashboard import Dashboard
 from hxadmin.deps import AuthDependency, ConnectionDependency, Database, SessionDependency
 from hxadmin.fields import default_widget, field_widget, field_width
 from hxadmin.i18n import (
@@ -42,7 +43,7 @@ from hxadmin.i18n import (
 from hxadmin.icons import check_icon, icon
 from hxadmin.nav import build_nav
 from hxadmin.origin import is_cross_origin, normalize_origin
-from hxadmin.pages import AdminPage, PageEndpoint, PageHandler
+from hxadmin.pages import AdminPage, Page, PageEndpoint, PageHandler
 from hxadmin.saved_views import SavedViews
 from hxadmin.tables import TableView
 from hxadmin.toasts import FLASH_COOKIE, Toast, encode_flash, hx_trigger, read_flash
@@ -106,6 +107,7 @@ class HxAdmin:
         saved_view_owner: Callable[[Request], str | None] | None = None,
         default_locale: str = "en",
         locale_resolver: Callable[[Request], str | None] | None = None,
+        dashboard: Dashboard | None = None,
     ) -> None:
         if (session is None) == (connection is None):
             raise ValueError("Configure exactly one of session or connection")
@@ -142,6 +144,7 @@ class HxAdmin:
         self.login_url = login_url
         self.logout_url = logout_url
         self.logo_url = logo_url
+        self.dashboard = dashboard
         self.views: dict[str, ModelView[Any]] = {}
         self.pages: list[AdminPage] = []
         self._page_methods: dict[str, set[str]] = {}
@@ -375,6 +378,25 @@ class HxAdmin:
         check_icon(icon)
         return self._add_page(AdminPage(path, title, category, icon, in_nav=True), methods, name)
 
+    def add_dashboard(
+        self,
+        path: str,
+        dashboard: Dashboard,
+        *,
+        title: str,
+        category: str | None = None,
+        icon: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        """Register a reporting dashboard as an authenticated sidebar page."""
+
+        @self.page(path, title=title, category=category, icon=icon, name=name or path)
+        async def report(
+            request: Request, database: Database = Depends(self.current_database)
+        ) -> Page:
+            widgets = await dashboard.load(self, request, database)
+            return Page("hxadmin/report.html", {"report_widgets": widgets})
+
     def route[F: PageHandler](
         self,
         path: str,
@@ -525,8 +547,10 @@ class HxAdmin:
         if context:
             full_context.update(context)
         response = self._render_template(request, template, full_context, status_code=status_code)
-        if full_context.get("saved_views") is not None or any(
-            view.field_permissions for view in self.views.values()
+        if (
+            getattr(request.state, "hxadmin_report", False)
+            or full_context.get("saved_views") is not None
+            or any(view.field_permissions for view in self.views.values())
         ):
             response.headers["Cache-Control"] = "private, no-store"
         if consume:

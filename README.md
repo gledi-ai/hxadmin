@@ -2,7 +2,7 @@
 
 Admin interface for FastAPI and async SQLAlchemy 2.0+, built with Jinja2, htmx, Alpine.js and Tailwind CSS.
 
-List, detail, create, edit and delete from class attributes, with search, sort, pagination, per-column and advanced filters, row and bulk actions, custom pages, CSV import, CSV / Excel export and light / dark themes. Async only and fully typed.
+List, detail, create, edit and delete from class attributes, with search, sort, pagination, per-column and advanced filters, row and bulk actions, custom pages, declarative dashboards, CSV import, CSV / Excel export and light / dark themes. Async only and fully typed.
 
 ## Install
 
@@ -36,6 +36,8 @@ class UserView(ModelView[User]):
 Documentation: [gledi-ai.github.io/hxadmin](https://gledi-ai.github.io/hxadmin/) (build locally with `nox -s docs`). Run `make demo` and open http://127.0.0.1:8001/admin/. Sign in as `ada@example.com` for full access or `staff@example.com` for read-only access in French. Both use the password `demo`. Run `make demo/tables` to see a project with ORM models mapped to existing tables (http://127.0.0.1:8002/admin/, `admin@example.com` / `demo`).
 
 For native Core execution with an `AsyncConnection` and application-owned row mapping, open http://127.0.0.1:8002/core-admin/ after signing in to the inventory demo. See [SQLAlchemy Core tables](docs/views.md#sqlalchemy-core-tables).
+
+The demos include [declarative dashboards](docs/dashboards.md). Open **Statistics** in the ORM demo or **Stock reports** in the inventory demo. Sign in as `grace@example.com` in the ORM demo to see reports scoped to the projects she belongs to.
 
 To try [dynamic field permissions](docs/views.md#permissions-per-field), sign in to the ORM demo as `staff@example.com` to hide user emails or `grace@example.com` to see read-only task assignments and completed-task priority. The native Core admin demonstrates read-only SKUs and prices on products priced at 100 or more.
 

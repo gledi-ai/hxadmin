@@ -5,6 +5,7 @@ from hxadmin.admin import HxAdmin
 from hxadmin.advanced_filters import CustomFilter, FilterGroup, FilterRule
 from hxadmin.approvals import define_approval_table
 from hxadmin.audit import define_audit_table
+from hxadmin.dashboard import Chart, Dashboard, DataTable, MetricCard, ReportContext
 from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
@@ -21,7 +22,10 @@ __version__ = version("hxadmin")
 __all__ = [
     "ActionResult",
     "BadgeTone",
+    "Chart",
     "CustomFilter",
+    "Dashboard",
+    "DataTable",
     "ExtraField",
     "Field",
     "FieldAccess",
@@ -42,11 +46,13 @@ __all__ = [
     "ImageField",
     "ListPreset",
     "LocalFileStorage",
+    "MetricCard",
     "ModelOperation",
     "ModelView",
     "Page",
     "RecordOperation",
     "RelationField",
+    "ReportContext",
     "TableView",
     "WriteParent",
     "WriteProposal",

@@ -14,6 +14,7 @@
   feedback.html  empty_state, stat, alert
   misc.html      tooltip, kbd
   date.html      date_input
+  report.html    report_dashboard
 
   The macros below render admin-specific pieces (cells, row actions, filters) and need the
   request context.
@@ -27,6 +28,7 @@
 {% import "hxadmin/components/feedback.html" as _feedback_module %}
 {% import "hxadmin/components/misc.html" as _misc_module %}
 {% import "hxadmin/components/date.html" as _date_module %}
+{% import "hxadmin/components/report.html" as _report_module %}
 {% set icon = _icon_module.icon %}
 {% set button = _button_module.button %}
 {% set icon_button = _button_module.icon_button %}
@@ -46,6 +48,7 @@
 {% set tooltip = _misc_module.tooltip %}
 {% set kbd = _misc_module.kbd %}
 {% set date_input = _date_module.date_input %}
+{% set report_dashboard = _report_module.dashboard %}
 
 {% macro cell(view, field, value, link=True) -%}
 {%- if field.name in view.formatted -%}

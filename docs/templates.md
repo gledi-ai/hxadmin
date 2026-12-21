@@ -13,7 +13,8 @@ The built-in templates live under `hxadmin/`. A file at the same path in your di
 | Template | Renders |
 |---|---|
 | `hxadmin/layout.html` | Shell: sidebar, top bar, toasts, confirmation dialog |
-| `hxadmin/dashboard.html` | Dashboard cards |
+| `hxadmin/dashboard.html` | Home dashboard |
+| `hxadmin/report.html` | Registered reporting dashboard pages |
 | `hxadmin/list.html`, `hxadmin/list/_toolbar.html`, `hxadmin/list/_table.html`, `hxadmin/list/_pagination.html` | List page, search and filters, table, footer |
 | `hxadmin/detail.html`, `hxadmin/detail/_panel.html`, `hxadmin/detail/_related_plain.html` | Detail page; a to-many tab whose model has no view |
 | `hxadmin/form.html`, `hxadmin/form/_fields.html`, `hxadmin/form/_field.html`, `hxadmin/form/_options.html` | Create and edit forms; relation picker search results |
@@ -26,7 +27,7 @@ The built-in templates live under `hxadmin/`. A file at the same path in your di
 
 Custom templates can use the Tailwind classes compiled into `hxadmin.css`. For anything else, add your own stylesheet in `{% block head %}`.
 
-`hxadmin/components/<name>.html` (`button.html`, `badge.html`, `card.html`, `menu.html`, `dialog.html`, `feedback.html`, `misc.html`, `date.html`, `icon.html`) each override independently, the same way: a file at that path in `templates_dir` replaces just that component everywhere, because the loader tries your directory first.
+`hxadmin/components/<name>.html` (`button.html`, `badge.html`, `card.html`, `menu.html`, `dialog.html`, `feedback.html`, `misc.html`, `date.html`, `icon.html`, `report.html`) each override independently, the same way: a file at that path in `templates_dir` replaces just that component everywhere, because the loader tries your directory first.
 
 ### Extending a built-in
 
@@ -56,6 +57,7 @@ Built-ins refer to each other by their `hxadmin/` names, so the original dashboa
 | `dialog`, `dialog_footer` | A modal with a focus trap, `Esc` to close and an overlay; its button row |
 | `empty_state` | A centred "nothing here" placeholder, with an icon, title, text and action |
 | `stat` | A card with a label and a large tabular value, for dashboards and custom pages |
+| `report_dashboard` | A responsive grid of loaded [dashboard widgets](dashboards.md) |
 | `alert` | An inline message with a tone |
 | `tooltip`, `kbd` | A hover/focus tooltip; a keyboard-key badge |
 | `date_input` | A themed date, datetime or time picker submitting ISO values; see [Forms](forms.md#dates-and-times) |

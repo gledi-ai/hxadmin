@@ -8,6 +8,7 @@ Admin interface for FastAPI and async SQLAlchemy 2.0+, rendered with Jinja2, htm
 - [Opt-in audit history](audit.md) with previews for record restoration and change reversal.
 - [Two-person approval](approvals.md) for changes to selected fields.
 - Custom pages that share the admin shell.
+- [Declarative dashboards](dashboards.md) with metric cards, charts and reporting tables.
 - CSV export built in; Excel `.xlsx` export with the `xlsx` extra.
 - [Opt-in CSV import and bulk updates](import.md) with a validation preview.
 - [File and image fields](forms.md#file-and-image-fields) with configurable storage.

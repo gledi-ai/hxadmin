@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar
 
-from fastapi import Depends, FastAPI, status
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +19,10 @@ from demos.orm.seed import seed
 from hxadmin import (
     ActionResult,
     BadgeTone,
+    Chart,
     CustomFilter,
+    Dashboard,
+    DataTable,
     ExtraField,
     Field,
     FieldAccess,
@@ -32,9 +35,11 @@ from hxadmin import (
     FormTabs,
     HxAdmin,
     ListPreset,
+    MetricCard,
     ModelOperation,
     ModelView,
     Page,
+    ReportContext,
     WriteProposal,
     action,
     define_approval_table,
@@ -45,6 +50,54 @@ from hxadmin import (
 audit_table = define_audit_table(Base.metadata)
 approval_table = define_approval_table(Base.metadata)
 saved_views_table = define_saved_views_table(Base.metadata)
+
+
+def task_count(ctx: ReportContext, task_status: TaskStatus) -> Select[Any]:
+    tasks = ctx.scope("task", "status")
+    return select(func.count()).select_from(tasks).where(tasks.c.status == task_status)
+
+
+def tasks_by_priority(ctx: ReportContext) -> Select:
+    tasks = ctx.scope("task", "priority")
+    return (
+        select(tasks.c.priority.label("label"), func.count().label("value"))
+        .group_by(tasks.c.priority)
+        .order_by(tasks.c.priority)
+    )
+
+
+async def overdue_tasks(ctx: ReportContext) -> Sequence[Mapping[str, Any]]:
+    tasks = ctx.scope("task", "title", "status", "due_date", "priority")
+    stmt = (
+        select(tasks)
+        .where(tasks.c.due_date < datetime.now(UTC).date(), tasks.c.status != TaskStatus.done)
+        .order_by(tasks.c.due_date)
+        .limit(8)
+    )
+    return [dict(row) for row in (await ctx.database.execute(stmt)).mappings()]
+
+
+task_dashboard = Dashboard(
+    (
+        *(
+            MetricCard(
+                task_status.value.capitalize(),
+                lambda ctx, task_status=task_status: task_count(ctx, task_status),
+                href=f"/stats/{task_status.value}",
+                icon="list-checks",
+            )
+            for task_status in TaskStatus
+        ),
+        Chart("Tasks by priority", tasks_by_priority, span=5),
+        DataTable(
+            "Overdue tasks",
+            overdue_tasks,
+            columns={"title": "Task", "priority": "Priority", "due_date": "Due date"},
+            span=7,
+        ),
+    ),
+    include_model_cards=True,
+)
 
 
 @asynccontextmanager
@@ -80,6 +133,7 @@ admin = HxAdmin(
     approval_table=approval_table,
     saved_views_table=saved_views_table,
     saved_view_owner=lambda request: str(request.state.hxadmin_user.id),
+    dashboard=task_dashboard,
 )
 LOGIN_NOTE = (
     f"Sign in as ada@example.com for full access or {STAFF_EMAIL} for read-only access in French. "
@@ -348,17 +402,18 @@ class TaskView(DemoPermissions, ModelView[Task]):
         return ActionResult.message(f"Priority set to {priority} for {count} task(s).")
 
 
-@admin.page("/stats", title="Statistics", category="Reports", icon="chart-column")
-async def stats(session: Annotated[AsyncSession, Depends(get_session)]) -> Page:
-    rows = (await session.execute(select(Task.status, func.count()).group_by(Task.status))).all()
-    counts = dict.fromkeys(TaskStatus, 0) | {row[0]: row[1] for row in rows}
-    return Page("stats.html", {"counts": counts})
+admin.add_dashboard(
+    "/stats", task_dashboard, title="Statistics", category="Reports", icon="chart-column"
+)
 
 
 @admin.route("/stats/{status}", title="Tasks by status")
 async def tasks_by_status(
-    status: TaskStatus, session: Annotated[AsyncSession, Depends(get_session)]
+    request: Request, status: TaskStatus, session: Annotated[AsyncSession, Depends(get_session)]
 ) -> Page:
-    stmt = select(Task).where(Task.status == status).order_by(Task.due_date, Task.id)
+    view = admin.views["task"]
+    if not view.is_accessible(request) or not view.allows_operation(request, "view"):
+        raise HTTPException(403)
+    stmt = view.get_query(request).where(Task.status == status).order_by(Task.due_date, Task.id)
     tasks = (await session.scalars(stmt)).all()
     return Page("stats_status.html", {"status": status, "tasks": tasks})

@@ -1,0 +1,99 @@
+{# dashboard(widgets) renders the result of Dashboard.load in any admin template. #}
+{% from "hxadmin/components/card.html" import card %}
+{% from "hxadmin/components/feedback.html" import stat, alert %}
+
+{% macro value(raw) -%}
+  {% if raw is none %}—{% elif raw is boolean %}{{ gettext('Yes') if raw else gettext('No') }}{% else %}{{ raw|hx_display_value }}{% endif %}
+{%- endmacro %}
+
+{% macro data_table(title, columns, rows) -%}
+  <div class="overflow-x-auto" tabindex="0" role="region" aria-label="{{ title }}">
+    <table class="w-full text-left text-sm">
+      <caption class="sr-only">{{ title }}</caption>
+      <thead class="border-b border-border bg-surface-2 text-fg-muted">
+        <tr>{% for label in columns %}<th scope="col" class="px-4 py-2 font-medium">{{ label }}</th>{% endfor %}</tr>
+      </thead>
+      <tbody class="divide-y divide-border">
+        {% for row in rows %}
+        <tr>{% for cell in row %}<td class="px-4 py-2">{{ value(cell) }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{%- endmacro %}
+
+{% macro bar_chart(data) -%}
+<ul class="space-y-3" data-report-chart="bar">
+  {% for point in data.points %}
+  <li>
+    <div class="mb-1 flex items-baseline justify-between gap-3 text-sm">
+      <span class="min-w-0 wrap-break-word text-fg-muted">{{ value(point.label) }}</span>
+      <span class="font-medium tabular-nums">{{ value(point.value) }}</span>
+    </div>
+    <div class="relative h-3 overflow-hidden rounded-sm bg-surface-2" aria-hidden="true">
+      <span class="absolute inset-y-0 bg-accent" style="left: {{ [point.position, data.zero]|min }}%; width: {{ (point.position - data.zero)|abs }}%"></span>
+      {% if data.zero > 0 and data.zero < 100 %}<span class="absolute inset-y-0 w-px bg-fg-muted" style="left: {{ data.zero }}%"></span>{% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+
+{% macro line_chart(data) -%}
+<div data-report-chart="line">
+  <div class="flex gap-2" aria-hidden="true">
+  <div class="flex shrink-0 flex-col justify-between py-1 text-xs tabular-nums text-fg-muted"><span>{{ value(data.high) }}</span><span>{{ value(data.low) }}</span></div>
+  <svg viewBox="0 0 320 120" class="h-auto min-w-0 w-full text-accent">
+    <line x1="4" x2="316" y1="{{ data.zero_y }}" y2="{{ data.zero_y }}" stroke="var(--color-border)" stroke-width="1"/>
+    <polyline points="{% for point in data.points %}{{ point.x }},{{ point.y }} {% endfor %}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+    {% for point in data.points %}
+    <circle cx="{{ point.x }}" cy="{{ point.y }}" r="2.5" fill="currentColor"><title>{{ value(point.label) }} · {{ value(point.value) }}</title></circle>
+    {% endfor %}
+  </svg>
+  </div>
+  <div class="mt-1 flex justify-between gap-3 text-xs text-fg-muted" aria-hidden="true">
+    <span>{{ value(data.points[0].label) }}</span>
+    {% if data.points|length > 1 %}<span>{{ value(data.points[-1].label) }}</span>{% endif %}
+  </div>
+  <details class="mt-3 text-sm">
+    <summary class="text-fg-muted">{{ gettext('Chart values') }}</summary>
+    <ul class="mt-2 divide-y divide-border">
+      {% for point in data.points %}<li class="flex justify-between gap-3 py-1"><span>{{ value(point.label) }}</span><span class="tabular-nums">{{ value(point.value) }}</span></li>{% endfor %}
+    </ul>
+  </details>
+</div>
+{%- endmacro %}
+
+{% macro dashboard(widgets) -%}
+{% if widgets %}
+<div class="hx-report mb-8">
+  <div class="hx-report-grid">
+    {% for loaded in widgets %}
+    {% set widget = loaded.widget %}
+    <section data-report-widget="{{ widget.widget_type }}" aria-label="{{ widget.title }}" class="min-w-0" style="--hx-report-span: {{ widget.span }}">
+      {% if loaded.failed %}
+        {% call card(widget.title, widget.description, class="h-full") %}
+          {{ alert(gettext('Something went wrong.'), tone='danger') }}
+        {% endcall %}
+      {% elif widget.widget_type == 'metric' %}
+        {{ stat(widget.title, loaded.data|hx_display_value, href=loaded.href, icon=widget.icon, hint=widget.description, class="h-full") }}
+      {% elif widget.widget_type == 'chart' %}
+        {% call card(widget.title, widget.description, class="h-full") %}
+          {% if not loaded.data.points %}<p class="text-sm text-fg-muted">{{ gettext('No results') }}</p>
+          {% elif widget.kind == 'bar' %}{{ bar_chart(loaded.data) }}
+          {% else %}{{ line_chart(loaded.data) }}{% endif %}
+        {% endcall %}
+      {% else %}
+        {% call card(widget.title, widget.description, padded=False, class="h-full") %}
+          {% if loaded.data %}{{ data_table(widget.title, widget.columns.values(), loaded.data) }}
+          {% else %}<p class="p-4 text-sm text-fg-muted">{{ gettext('No results') }}</p>{% endif %}
+        {% endcall %}
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<p class="mb-6 text-sm text-fg-muted">{{ gettext('No results') }}</p>
+{% endif %}
+{%- endmacro %}

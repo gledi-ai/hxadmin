@@ -105,6 +105,9 @@ msgstr "Demande de modification envoyée."
 msgid "Change requests"
 msgstr "Demandes de modification"
 
+msgid "Chart values"
+msgstr "Valeurs du graphique"
+
 msgid "Choose a CSV file that is 1 MiB or smaller."
 msgstr "Choisissez un fichier CSV de 1 Mio maximum."
 
