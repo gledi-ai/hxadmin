@@ -362,6 +362,6 @@ async def relation_labels(
             continue
         rows = await fetch_by_pks(session, field.target, chosen, stmt=stmt)
         labels[filter_.name] = [
-            (pk_string_for(field.target, row), admin.display(row)) for row in rows
+            (pk_string_for(field.target, row), admin._display_for(row, request)) for row in rows
         ]
     return labels

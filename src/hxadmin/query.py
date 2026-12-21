@@ -123,9 +123,13 @@ def parse_list_params(
     parameters fall back to defaults; an invalid advanced tree raises a 400.
     """
     source = request.query_params if query is None else query
+    if filters is not None:
+        filters = tuple(f for f in filters if view._query_field_allowed(f.name))
     default_sort, default_dir = view.default_sort or (None, "asc")
     sort = source.get("sort")
-    if sort not in view.sort_names:
+    if default_sort is not None and not view._query_field_allowed(default_sort):
+        default_sort = None
+    if sort not in view.sort_names or (sort is not None and not view._query_field_allowed(sort)):
         sort = default_sort
     raw_dir = source.get("dir")
     dir_: SortDir = raw_dir if raw_dir in ("asc", "desc") else default_dir
@@ -156,11 +160,11 @@ def apply_search(
     stmt: Select[Any], view: ModelView[Any], q: str, *, relation_scope: RelationScope | None = None
 ) -> Select[Any]:
     """Filter `stmt` with a case-insensitive substring match over `view.searchable`."""
-    if not q or not view.searchable:
+    if not q or not view._search_names:
         return stmt
     pattern = f"%{escape_like(q)}%"
     matches: list[ColumnElement[bool]] = []
-    for name in view.searchable:
+    for name in view._search_names:
         related = view.related_query_columns.get(name)
         if related is None:
             matches.append(_column(view, name).cast(String).ilike(pattern, escape="\\"))
@@ -203,7 +207,7 @@ def list_statement(
 ) -> Select[Any]:
     """`stmt` narrowed by the list's search and filters, ordered by its sort with the pk last."""
     stmt = apply_search(stmt, view, params.q, relation_scope=relation_scope)
-    stmt = apply_filters(stmt, view._source, view.filters, params.filters)
+    stmt = apply_filters(stmt, view._source, view._query_filters, params.filters)
     if params.advanced is not None:
         if request is None:
             raise ValueError("Advanced filters require a request")
@@ -211,14 +215,14 @@ def list_statement(
             advanced_clause(
                 view._source,
                 params.advanced,
-                view.filters,
+                view._query_filters,
                 view.custom_filters,
                 request,
                 relation_scope,
             )
         )
     pk_columns = [_column(view, name) for name in view.pk_names]
-    if params.sort is None:
+    if params.sort is None or not view._query_field_allowed(params.sort):
         return stmt.order_by(*pk_columns)
     related = view.related_query_columns.get(params.sort)
     if related is None:

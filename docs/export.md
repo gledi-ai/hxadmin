@@ -45,3 +45,5 @@ CSV files are UTF-8 with a byte-order mark so Excel detects the encoding. Text c
 Excel's own limits apply to XLSX files: a cell holds at most 32,767 characters (longer text is cut), dates before 1900 are not real dates to Excel, and a sheet has at most 1,048,576 rows.
 
 Files are named `{identity}-{YYYYMMDD-HHMMSS}.{csv|xlsx}` (UTC).
+
+Exports apply [field permissions](views.md#permissions-per-field) to each record using the `"export"` operation. Columns hidden for every returned record are omitted. If a column is visible on some records, hidden cells in that column are empty. This also applies to selected-row exports and XLSX files.

@@ -266,3 +266,5 @@ Rows have checkboxes when the view has permitted bulk actions or `export_formats
 Bulk [action forms](actions.md#action-forms) open a dialog for inputs and keep the selected records through validation retries.
 
 If an action [supports all matching rows](actions.md#actions-across-all-matching-pages), checking the whole page offers **Select all N matching rows** when there are results on other pages. Choose it to act on the current search, filters, and preset across pages. The confirmation shows how many rows match. Sorting and paging keep this selection. Changing the search, filters, or preset, clearing the selection, or completing an action resets it.
+
+[List and field permissions](views.md#permissions-per-field) apply per record. Hidden values are omitted from desktop cells and mobile cards. List-cell editors are available only for visible, editable fields on records the user can edit. Protected fields that may be hidden are excluded from search, sorting and built-in filters.

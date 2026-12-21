@@ -7,7 +7,7 @@
 {% block content %}
 <div class="mb-4 max-w-[720px]">
   <h1 class="text-xl font-semibold">{{ heading }}</h1>
-  <a href="{{ record_url }}" class="text-sm text-accent hover:underline">{{ view._record_label(obj) }}</a>
+  <a href="{{ record_url }}" class="text-sm text-accent hover:underline">{{ view._safe_record_label(request, obj) }}</a>
 </div>
 <div class="max-w-[720px] space-y-4">
   {% call m.card() %}
@@ -42,7 +42,7 @@
   {% if entry.state == 'stale' %}{{ m.alert(gettext('The record changed. Submit a new request for review.'), 'warning') }}{% endif %}
   {% if can_review %}
   <form method="post" class="flex flex-wrap items-center gap-2">
-    {{ m.button(gettext('Approve and apply'), 'primary', type='submit', formaction=review_url ~ '/approved') }}
+    {% if can_approve %}{{ m.button(gettext('Approve and apply'), 'primary', type='submit', formaction=review_url ~ '/approved') }}{% endif %}
     {{ m.button(gettext('Reject'), 'secondary', type='submit', formaction=review_url ~ '/rejected') }}
   </form>
   {% endif %}

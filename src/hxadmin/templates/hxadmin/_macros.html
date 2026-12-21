@@ -58,11 +58,11 @@
   {%- else -%}
     {%- set target = admin.view_for(field.target) -%}
     {%- if not link -%}
-      <span class="text-fg-muted">{{ target.display(value) if target else admin.display(value) }}</span>
+      <span class="text-fg-muted">{{ target._safe_record_label(request, value) if target else admin._display_for(value, request) }}</span>
     {%- elif target and target.allows_operation(request, 'view') and target.is_accessible(request) -%}
-      <a class="text-accent hover:underline" href="{{ admin.url(request, '/' ~ target.identity ~ '/' ~ target.pk_of(value)) }}">{{ target.display(value) }}</a>
+      <a class="text-accent hover:underline" href="{{ admin.url(request, '/' ~ target.identity ~ '/' ~ target.pk_of(value)) }}">{{ target._safe_record_label(request, value) }}</a>
     {%- else -%}
-      {{ admin.display(value) }}
+      {{ admin._display_for(value, request) }}
     {%- endif -%}
   {%- endif -%}
 {%- elif field.kind == "bool" and field.name in view.badges -%}
@@ -81,7 +81,7 @@
 {%- set url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/delete') ~ list_suffix|default('') -%}
 {%- set payload = {
     "title": gettext("Delete %(record)s?", record=view.name|lower),
-    "message": gettext("Delete %(record)s? This cannot be undone.", record=view._record_label(obj)),
+    "message": gettext("Delete %(record)s? This cannot be undone.", record=view._safe_record_label(request, obj)),
     "danger": true,
 } -%}
 {%- set submit = "htmx.ajax('POST', " ~ url|tojson|forceescape ~ ", {swap: 'none'})" -%}

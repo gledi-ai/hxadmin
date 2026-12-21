@@ -1,7 +1,7 @@
 import enum
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 from sqlalchemy import (
     JSON,
@@ -110,7 +110,7 @@ class ExtraField:
     choices: tuple[tuple[str, str], ...] = ()
     widget: Widget | FormWidget | None = None
     help_text: str | None = None
-    readonly: ClassVar[bool] = False
+    readonly: bool = False
 
     def __post_init__(self) -> None:
         if self.label == "":
@@ -127,6 +127,7 @@ class RelationField:
     kind: Literal["relation"] = "relation"
     required: bool = False
     help_text: str | None = None
+    readonly: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +143,7 @@ class FileField:
     validator: Callable[[str, bytes], None] | None = None
     required: bool = False
     nullable: bool = True
+    readonly: bool = False
 
     def __post_init__(self) -> None:
         if self.max_size <= 0:

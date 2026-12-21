@@ -1,6 +1,6 @@
 {% if rows %}
 <ul class="list-inside list-disc text-sm">
-  {% for row in rows %}<li>{{ admin.display(row) }}</li>{% endfor %}
+  {% for row in rows %}<li>{{ admin._display_for(row, request) }}</li>{% endfor %}
 </ul>
 {% else %}
 <p class="text-sm text-fg-muted">{{ gettext('Nothing here.') }}</p>

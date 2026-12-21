@@ -35,7 +35,9 @@ class UserView(ModelView[User]):
 
 Documentation: [gledi-ai.github.io/hxadmin](https://gledi-ai.github.io/hxadmin/) (build locally with `nox -s docs`). Run `make demo` and open http://127.0.0.1:8001/admin/. Sign in as `ada@example.com` for full access or `staff@example.com` for read-only access in French. Both use the password `demo`. Run `make demo/tables` to see a project with ORM models mapped to existing tables (http://127.0.0.1:8002/admin/, `admin@example.com` / `demo`).
 
-For native Core execution with an `AsyncConnection` and application-owned row mapping, see [SQLAlchemy Core tables](docs/views.md#sqlalchemy-core-tables).
+For native Core execution with an `AsyncConnection` and application-owned row mapping, open http://127.0.0.1:8002/core-admin/ after signing in to the inventory demo. See [SQLAlchemy Core tables](docs/views.md#sqlalchemy-core-tables).
+
+To try [dynamic field permissions](docs/views.md#permissions-per-field), sign in to the ORM demo as `staff@example.com` to hide user emails or `grace@example.com` to see read-only task assignments and completed-task priority. The native Core admin demonstrates read-only SKUs and prices on products priced at 100 or more.
 
 To try audit history, edit a task in the ORM demo or a stock move in the Core table demo, then open **History** on its detail page. See the [audit history guide](docs/audit.md) to enable it in your app.
 

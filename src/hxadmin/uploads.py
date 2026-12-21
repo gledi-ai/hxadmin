@@ -143,7 +143,7 @@ async def _file_changes(
     field_value: Callable[[Any, str], Any] = getattr,
 ) -> AsyncIterator[PreparedFile]:
     for field in fields:
-        if not isinstance(field, FileField):
+        if not isinstance(field, FileField) or field.readonly:
             continue
         uploads = form.getlist(prefix + field.name)
         if uploads == [""]:

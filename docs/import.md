@@ -15,7 +15,7 @@ Use the stored value for enums (for example, `todo`), `true` or `false` for bool
 
 **Preview import** shows the submitted values, CSV line numbers, and field or relationship errors without saving. **Import records** checks the data again and creates all rows in a single transaction. Save hooks and database constraints can reject a row during confirmation, in which case the batch rolls back. Each record uses `on_save(..., created=True)` and gets a history entry when [audit history](audit.md) is enabled. Leave transaction control to hxadmin inside the hook.
 
-**Import CSV** creates records and follows the view's normal [create permission](views.md#permissions-per-operation).
+**Import CSV** creates records and follows the view's normal [create permission](views.md#permissions-per-operation) and [field permissions](views.md#permissions-per-field). The create template includes only editable import columns. Update previews and confirmation check each record's current field permissions, and reject unauthorized input.
 
 ## Updating existing records
 

@@ -355,6 +355,7 @@ class HxAdmin:
         if any(_first_segment(page.path) == view.identity for page in self.pages):
             raise ValueError(f"A page path already uses {view.identity!r}")
         check_icon(view.icon)
+        view._related_view = self.view_for
         self.views[view.identity] = view
         return view_cls
 
@@ -473,6 +474,12 @@ class HxAdmin:
         view = self.view_for(type(obj))
         return view.display(obj) if view is not None else str(obj)
 
+    def _display_for(self, obj: Any, request: Request | None) -> str:
+        view = self.view_for(type(obj))
+        if request is not None and view is not None and view._has_hidden_fields(request, obj):
+            return f"{view.name} {view.pk_of(obj)}"
+        return self.display(obj)
+
     def url(self, request: Request, path: str = "/") -> str:
         return f"{request.scope.get('root_path', '')}{path}"
 
@@ -518,7 +525,9 @@ class HxAdmin:
         if context:
             full_context.update(context)
         response = self._render_template(request, template, full_context, status_code=status_code)
-        if full_context.get("saved_views") is not None:
+        if full_context.get("saved_views") is not None or any(
+            view.field_permissions for view in self.views.values()
+        ):
             response.headers["Cache-Control"] = "private, no-store"
         if consume:
             response.delete_cookie(

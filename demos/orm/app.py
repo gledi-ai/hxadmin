@@ -22,6 +22,9 @@ from hxadmin import (
     CustomFilter,
     ExtraField,
     Field,
+    FieldAccess,
+    FieldOperation,
+    FieldPermission,
     FormError,
     FormRow,
     FormSection,
@@ -129,9 +132,36 @@ class DemoPermissions:
         return self.is_operation_allowed(request, "edit")
 
 
+def email_access(request: Request, operation: FieldOperation, obj: User | None) -> FieldAccess:
+    return (
+        FieldAccess.HIDDEN
+        if request.state.hxadmin_user.email == STAFF_EMAIL
+        else FieldAccess.EDITABLE
+    )
+
+
+def assignment_access(request: Request, operation: FieldOperation, obj: Task | None) -> FieldAccess:
+    return (
+        FieldAccess.READ_ONLY
+        if request.state.hxadmin_user.email == TASK_OPERATOR_EMAIL
+        else FieldAccess.EDITABLE
+    )
+
+
+def priority_access(request: Request, operation: FieldOperation, obj: Task | None) -> FieldAccess:
+    if (
+        request.state.hxadmin_user.email == TASK_OPERATOR_EMAIL
+        and obj is not None
+        and obj.status == TaskStatus.done
+    ):
+        return FieldAccess.READ_ONLY
+    return FieldAccess.EDITABLE
+
+
 @admin.register
 class UserView(DemoPermissions, ModelView[User]):
     model = User
+    field_permissions: ClassVar[Mapping[str, FieldPermission[User]]] = {"email": email_access}
     category = "People"
     icon = "users"
     list_columns = ("name", "email", "projects")
@@ -168,6 +198,11 @@ class ProjectView(DemoPermissions, ModelView[Project]):
 @admin.register
 class TaskView(DemoPermissions, ModelView[Task]):
     model = Task
+    field_permissions: ClassVar[Mapping[str, FieldPermission[Task]]] = {
+        "project": {"edit": assignment_access},
+        "assignee": {"edit": assignment_access},
+        "priority": {"edit": priority_access},
+    }
     prevent_stale_writes = True
     form_layout = (
         FormSection("Task", ("title", FormRow(("project", "assignee")))),

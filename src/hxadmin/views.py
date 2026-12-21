@@ -14,6 +14,7 @@ from hxadmin.actions import ACTION_ATTR, Action
 from hxadmin.advanced_filters import CustomFilter, validate_custom_filters
 from hxadmin.audit import Snapshot, encode_values
 from hxadmin.export import ExportFormat, check_export_formats
+from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission, FieldRule
 from hxadmin.fields import (
     ExtraField,
     Field,
@@ -53,6 +54,8 @@ class ModelView[T]:
     identity: ClassVar[str]
     category: ClassVar[str | None] = None
     icon: ClassVar[str | None] = None
+
+    field_permissions: ClassVar[Mapping[str, FieldPermission[Any]]] = {}
 
     list_columns: ClassVar[tuple[str, ...]] = ()
     list_editable: ClassVar[tuple[str, ...]] = ()
@@ -109,6 +112,7 @@ class ModelView[T]:
 
     def __init__(self) -> None:
         owner = type(self).__name__
+        self._related_view: Callable[[type[Any]], ModelView[Any] | None] | None = None
         self.fields = derive_fields(self._source)
         column_fields = [f for f in self.fields.values() if isinstance(f, Field)]
         self.pk_names = tuple(f.name for f in column_fields if f.primary_key)
@@ -186,6 +190,27 @@ class ModelView[T]:
             name for name in self.fields if callable(getattr(self, f"format_{name}", None))
         )
         self.writable_fields = self._resolve_form_fields()
+        known_fields = {*self.fields, *(f.name for f in self.writable_fields)}
+        for name, rule in self.field_permissions.items():
+            rules = rule.values() if isinstance(rule, Mapping) else (rule,)
+            if (
+                name not in known_fields
+                or (
+                    isinstance(rule, Mapping)
+                    and set(rule).difference(("view", "create", "edit", "export"))
+                )
+                or any(not (isinstance(value, FieldAccess) or callable(value)) for value in rules)
+            ):
+                raise ValueError(f"{owner}: invalid field permission for {name!r}")
+        # Foreign key columns and their relationship expose the same association.
+        self._field_aliases: dict[str, set[str]] = {}
+        for field in self.fields.values():
+            if isinstance(field, RelationField) and field.fk_columns:
+                names = {field.name, *field.fk_columns}
+                aliases = names.union(*(self._field_aliases.get(name, set()) for name in names))
+                for name in aliases:
+                    self._field_aliases[name] = aliases
+
         pk_names = set(self.pk_names)
         self.edit_fields = tuple(
             f
@@ -574,6 +599,146 @@ class ModelView[T]:
     def badge_tone(self, name: str, raw: object) -> BadgeTone:
         return self.badges.get(name, {}).get(str(raw), "neutral")
 
+    def _field_rules(self, operation: FieldOperation, name: str) -> tuple[FieldRule[Any], ...]:
+        rules = []
+        for key in self._field_aliases.get(name, {name}):
+            rule = self.field_permissions.get(key, FieldAccess.EDITABLE)
+            rules.append(
+                rule.get(operation, FieldAccess.EDITABLE) if isinstance(rule, Mapping) else rule
+            )
+        return tuple(rules)
+
+    def field_access(
+        self, request: Request, operation: FieldOperation, name: str, obj: Any = None
+    ) -> FieldAccess:
+        """Resolve the configured rule against the current persisted record (None on create)."""
+        access = FieldAccess.EDITABLE
+        for rule in self._field_rules(operation, name):
+            result = rule(request, operation, self._mapped_record(obj)) if callable(rule) else rule
+            if not isinstance(result, FieldAccess):
+                raise TypeError(f"{type(self).__name__}: invalid field access for {name!r}")
+            if result is FieldAccess.HIDDEN:
+                return result
+            if result is FieldAccess.READ_ONLY:
+                access = result
+        return access
+
+    def _field_visible(
+        self, request: Request, operation: FieldOperation, name: str, obj: Any = None
+    ) -> bool:
+        return self.field_access(request, operation, name, obj) is not FieldAccess.HIDDEN
+
+    def _field_editable(
+        self, request: Request, operation: FieldOperation, name: str, obj: Any = None
+    ) -> bool:
+        return self.field_access(request, operation, name, obj) is FieldAccess.EDITABLE
+
+    def _form_fields_for(
+        self, request: Request, fields: Sequence[FormControl], *, created: bool, obj: Any = None
+    ) -> tuple[FormControl, ...]:
+        operation: FieldOperation = "create" if created else "edit"
+        result = []
+        for field in fields:
+            access = self.field_access(request, operation, field.name, obj)
+            if access is FieldAccess.HIDDEN:
+                continue
+            if access is FieldAccess.READ_ONLY and not field.readonly:
+                field = replace(field, readonly=True, required=False)
+                if isinstance(field, (Field, ExtraField)) and isinstance(field.widget, FormWidget):
+                    field = replace(field, widget=None)
+            result.append(field)
+        return tuple(result)
+
+    def _form_schema_for(self, fields: Sequence[FormControl], *, created: bool) -> type[BaseModel]:
+        if fields == (self.writable_fields if created else self.edit_fields):
+            return self.create_schema if created else self.edit_schema
+        return build_schema(self._source, fields)
+
+    def _field_has_rule(self, name: str) -> bool:
+        return any(key in self.field_permissions for key in self._field_aliases.get(name, {name}))
+
+    @property
+    def _dynamic_field_permissions(self) -> bool:
+        return any(
+            callable(rule)
+            for name in self.field_permissions
+            for rule in self._field_rules("edit", name)
+        )
+
+    def _query_field_allowed(self, name: str) -> bool:
+        # A record-dependent rule cannot safely authorize a SQL predicate or ordering globally.
+        related = self.related_query_columns.get(name)
+        if related is not None and self._related_view is not None:
+            field, column = related
+            target = self._related_view(field.target)
+            if target is not None and not target._query_field_allowed(column):
+                return False
+        name = name.partition(".")[0]
+        return all(
+            rule in (FieldAccess.EDITABLE, FieldAccess.READ_ONLY)
+            for operation in ("view", "export")
+            for rule in self._field_rules(operation, name)
+        )
+
+    def _potentially_editable(self, operation: FieldOperation, name: str) -> bool:
+        return all(
+            callable(rule) or rule is FieldAccess.EDITABLE
+            for rule in self._field_rules(operation, name)
+        )
+
+    @property
+    def _search_names(self) -> tuple[str, ...]:
+        return tuple(name for name in self.searchable if self._query_field_allowed(name))
+
+    @property
+    def _query_filters(self) -> tuple[Filter, ...]:
+        return tuple(f for f in self.filters if self._query_field_allowed(f.name))
+
+    def _list_fields_for(
+        self, request: Request, rows: Sequence[Any]
+    ) -> tuple[Field | RelationField, ...]:
+        if not self.field_permissions:
+            return self.list_fields
+        return tuple(
+            field
+            for field in self.list_fields
+            if any(self._field_visible(request, "view", field.name, row) for row in rows)
+        )
+
+    def _list_editable_for(
+        self, request: Request, obj: Any
+    ) -> dict[str, tuple[Field, type[BaseModel]]]:
+        if not self.field_permissions:
+            return self.list_edit_fields
+        return {
+            name: spec
+            for name, spec in self.list_edit_fields.items()
+            if self._field_visible(request, "view", name, obj)
+            and self._field_editable(request, "edit", name, obj)
+        }
+
+    def _has_hidden_fields(self, request: Request, obj: Any) -> bool:
+        return any(
+            name in self.fields and not self._field_visible(request, operation, name, obj)
+            for name in self.field_permissions
+            for operation in ("view", "edit", "export")
+        )
+
+    def _safe_record_label(self, request: Request, obj: Any) -> str:
+        # Application display hooks may combine multiple fields. Use the record key if
+        # any mapped field has restricted visibility in a built-in representation.
+        if self._has_hidden_fields(request, obj):
+            return f"{self.name} {self.pk_of(obj)}"
+        return self._record_label(obj)
+
+    def _visible_approval_fields(self, request: Request, obj: Any) -> tuple[Field, ...]:
+        return tuple(
+            field
+            for field in self.approval_form_fields
+            if self._field_visible(request, "view", field.name, obj)
+            and self._field_editable(request, "edit", field.name, obj)
+        )
+
     def validate_write(self, request: Request, obj: T | None, proposal: WriteProposal) -> None:
         """Raise FormError to reject a proposed form or CSV write before assignment."""
         return None
@@ -651,10 +816,24 @@ class ModelView[T]:
         return self.export_formats if self.allows_operation(request, "export") else ()
 
     def allows_import(self, request: Request) -> bool:
-        return bool(self.import_fields) and self.allows_operation(request, "create")
+        return (
+            bool(self.import_fields)
+            and self.allows_operation(request, "create")
+            and any(
+                self._field_editable(request, "create", field.name) for field in self.import_fields
+            )
+        )
 
     def allows_import_update(self, request: Request) -> bool:
-        return bool(self.import_update_fields) and self.allows_operation(request, "edit")
+        return (
+            bool(self.import_update_fields)
+            and self.allows_operation(request, "edit")
+            and all(self._query_field_allowed(name) for name in self.import_match_fields)
+            and any(
+                self._potentially_editable("edit", field.name)
+                for field in self.import_update_fields
+            )
+        )
 
     def is_action_allowed(self, request: Request, name: str) -> bool:
         """Whether the current user may run action `name`; disallowed actions are hidden, 403."""

@@ -783,11 +783,17 @@ msgstr "Oui"
 msgid "You cannot review your own request."
 msgstr "Vous ne pouvez pas examiner votre propre demande."
 
+msgid "You don't have permission to change this related field."
+msgstr "Vous n’avez pas l’autorisation de modifier ce champ associé."
+
 msgid "You don't have permission to edit this record."
 msgstr "Vous n’avez pas l’autorisation de modifier cet enregistrement."
 
 msgid "You don't have permission to view this page."
 msgstr "Vous n’avez pas l’autorisation de consulter cette page."
+
+msgid "You don't have permission to write this field."
+msgstr "Vous n’avez pas l’autorisation de modifier ce champ."
 
 #, python-format
 msgid "by %(actor)s"

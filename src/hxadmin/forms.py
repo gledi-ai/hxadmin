@@ -18,13 +18,25 @@ from pydantic import (
     create_model,
 )
 from pydantic import Field as PydField
-from sqlalchemy import BigInteger, Enum, Integer, Select, SmallInteger, String, Table, inspect
+from sqlalchemy import (
+    BigInteger,
+    Enum,
+    Integer,
+    Select,
+    SmallInteger,
+    String,
+    Table,
+    and_,
+    inspect,
+    or_,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapper
+from sqlalchemy.orm import Mapper, RelationshipDirection
 from sqlalchemy.types import TypeEngine
 from starlette.datastructures import FormData
 from starlette.requests import Request
 
+from hxadmin.concurrency import lock_edit_query
 from hxadmin.fields import (
     ExtraField,
     Field,
@@ -160,11 +172,13 @@ def build_schema(
     columns = model.c if isinstance(model, Table) else cast(Mapper[Any], inspect(model)).columns
     definitions: dict[str, Any] = {}
     for field in fields:
+        if field.readonly:
+            continue
         if isinstance(field, RelationField):
             definitions[field.name] = _relation_definition(field)
         elif isinstance(field, ExtraField):
             definitions[field.name] = _extra_definition(field)
-        elif isinstance(field, Field) and not field.readonly:
+        elif isinstance(field, Field):
             column = columns.get(field.name)
             definitions[field.name] = _column_definition(
                 field,
@@ -236,6 +250,8 @@ def parse_form(
     """
     raw: dict[str, Any] = {}
     for field_ in fields:
+        if field_.readonly:
+            continue
         name = prefix + field_.name
         if isinstance(field_, RelationField):
             if field_.multiple:
@@ -247,7 +263,7 @@ def parse_form(
                 raw[field_.name] = _single(form, name) == "on"
             else:
                 raw[field_.name] = _single(form, name) or None
-        elif isinstance(field_, Field) and not field_.readonly:
+        elif isinstance(field_, Field):
             if field_.kind == "bool" and not isinstance(field_.widget, FormWidget):
                 raw[field_.name] = "on" if name in form else False
                 continue
@@ -367,6 +383,61 @@ async def resolve_relation(
     return await _relation_value(session, relation_scope(admin, request, field_), field_, value)
 
 
+async def _check_related_write(
+    admin: "HxAdmin",
+    request: Request,
+    session: AsyncSession,
+    view: "ModelView[Any]",
+    field: RelationField,
+    obj: Any | None,
+    value: Any,
+) -> None:
+    target = admin.view_for(field.target)
+    if target is None or not target.field_permissions:
+        return
+    relationship = inspect(view.model, raiseerr=True).relationships[field.name]
+    names: set[str] = set()
+    if relationship.direction is RelationshipDirection.ONETOMANY:
+        # A collection assignment writes the child's foreign key even though the child
+        # is not the record being edited in this form.
+        names.update(
+            relationship.mapper.get_property_by_column(child).key
+            for _, child in relationship.synchronize_pairs
+        )
+    if (
+        relationship.direction is not RelationshipDirection.MANYTOONE
+        and relationship.back_populates
+    ):
+        names.add(relationship.back_populates)
+    if not any(target._field_has_rule(name) for name in names):
+        return
+    current = (
+        await session.run_sync(lambda _: getattr(obj, field.name)) if obj is not None else None
+    )
+    previous = current if field.multiple else ([] if current is None else [current])
+    proposed = value if field.multiple else ([] if value is None else [value])
+    old = {target.pk_of(row): row for row in previous or []}
+    new = {target.pk_of(row): row for row in proposed or []}
+    keys = old.keys() ^ new.keys()
+    if not keys:
+        return
+    changed = [old[key] if key in old else new[key] for key in keys]
+    if target._dynamic_field_permissions:
+        stmt = target.get_query(request).where(
+            or_(*(and_(*target.pk_clauses(key)) for key in keys))
+        )
+        stmt = await lock_edit_query(session, target.model, stmt, require_supported=False)
+        changed = list((await session.scalars(stmt)).unique().all())
+        if len(changed) != len(keys):
+            raise FormError(_("Unknown selection."), field=field.name)
+    if any(
+        not target._field_editable(request, "edit", name, row) for row in changed for name in names
+    ):
+        raise FormError(
+            _("You don't have permission to change this related field."), field=field.name
+        )
+
+
 async def _assignments(
     admin: "HxAdmin",
     request: Request,
@@ -374,15 +445,18 @@ async def _assignments(
     view: "ModelView[Any]",
     values: Mapping[str, Any],
     fields: Sequence[FormControl],
+    obj: Any | None,
 ) -> AsyncIterator[tuple[Field | RelationField, Any]]:
     columns = cast(Mapper[Any], inspect(view.model)).columns
     for field in fields:
-        if field.name not in values:
+        if field.readonly or field.name not in values:
             continue
         value = values[field.name]
         if isinstance(field, RelationField):
-            yield field, await resolve_relation(admin, request, session, field, value)
-        elif isinstance(field, Field) and not field.readonly:
+            related = await resolve_relation(admin, request, session, field, value)
+            await _check_related_write(admin, request, session, view, field, obj, related)
+            yield field, related
+        elif isinstance(field, Field):
             yield field, column_value(columns[field.name].type, value)
 
 
@@ -404,12 +478,14 @@ async def prepare_values(
     view: "ModelView[Any]",
     values: Mapping[str, Any],
     fields: Sequence[FormControl],
+    *,
+    obj: Any | None = None,
 ) -> PreparedValues:
     """Resolve assignments without updating a record, and describe the proposal by field name."""
     assignments: list[tuple[str, object]] = []
     proposed: dict[str, object] = {}
     with session.no_autoflush:
-        async for field, value in _assignments(admin, request, session, view, values, fields):
+        async for field, value in _assignments(admin, request, session, view, values, fields, obj):
             assignments.append((field.name, value))
             if isinstance(field, RelationField) and value is not None:
                 if field.multiple:
@@ -420,7 +496,7 @@ async def prepare_values(
     extra = {
         field.name: values[field.name]
         for field in fields
-        if isinstance(field, ExtraField) and field.name in values
+        if isinstance(field, ExtraField) and not field.readonly and field.name in values
     }
     return PreparedValues(proposed, extra, tuple(assignments))
 
@@ -435,15 +511,18 @@ async def apply(
     fields: Sequence[FormControl],
 ) -> None:
     """Write validated values onto `obj`, resolving relation pk strings through the target view."""
-    with session.no_autoflush:
-        async for field, value in _assignments(admin, request, session, view, values, fields):
-            setattr(obj, field.name, value)
+    prepared = await prepare_values(admin, request, session, view, values, fields, obj=obj)
+    prepared.apply(obj)
 
 
-def _relation_initial(admin: "HxAdmin", field_: RelationField, obj: Any) -> list[tuple[str, str]]:
+def _relation_initial(
+    admin: "HxAdmin", field_: RelationField, obj: Any, request: Request | None
+) -> list[tuple[str, str]]:
     related = getattr(obj, field_.name)
     items = related if field_.multiple else ([] if related is None else [related])
-    return [(pk_string_for(field_.target, item), admin.display(item)) for item in items]
+    return [
+        (pk_string_for(field_.target, item), admin._display_for(item, request)) for item in items
+    ]
 
 
 def _column_initial(view: "ModelView[Any]", field_: Field, obj: Any | None) -> Any:
@@ -460,12 +539,16 @@ def initial_values(
     view: "ModelView[Any]",
     obj: Any | None,
     fields: Sequence[FormControl],
+    *,
+    request: Request | None = None,
 ) -> dict[str, Any]:
     """Values to pre-fill a form: column defaults for create, object state for edit."""
     values: dict[str, Any] = {}
     for field_ in fields:
         if isinstance(field_, RelationField):
-            values[field_.name] = [] if obj is None else _relation_initial(admin, field_, obj)
+            values[field_.name] = (
+                [] if obj is None else _relation_initial(admin, field_, obj, request)
+            )
         elif isinstance(field_, Field):
             values[field_.name] = _column_initial(view, field_, obj)
         elif isinstance(field_, FileField) and obj is not None:
@@ -499,5 +582,7 @@ async def relabel(
             values[field_.name] = []
             continue
         rows = await fetch_by_pks(session, field_.target, pks, stmt=stmt)
-        values[field_.name] = [(pk_string_for(field_.target, r), admin.display(r)) for r in rows]
+        values[field_.name] = [
+            (pk_string_for(field_.target, r), admin._display_for(r, request)) for r in rows
+        ]
     return values

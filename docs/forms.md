@@ -25,7 +25,7 @@ class UserView(ModelView[User]):
     )
 ```
 
-`form_fields` lists the fields in display order. Refer to mapped columns and relationships by name. Use `Field(...)` to override a column's `label`, `widget`, `required`, `help_text` or `readonly`. Pass the column's kind (`"str"`, `"int"`, and so on) as the second argument. hxadmin derives the actual kind from the column. Use `ExtraField(...)` for an input that has no mapped attribute.
+`form_fields` lists the fields in display order. Refer to mapped columns and relationships by name. Use `Field(...)` to override a column's `label`, `widget`, `required`, `help_text` or `readonly`. Pass the column's kind (`"str"`, `"int"`, and so on) as the second argument. hxadmin derives the actual kind from the column. Use `ExtraField(...)` for an input that has no mapped attribute. Use [`field_permissions`](views.md#permissions-per-field) to hide fields or make them read-only for the current user, operation or record. Protected fields are excluded from form parsing and validation.
 
 To keep the derived fields and drop a few, use `form_exclude` instead:
 

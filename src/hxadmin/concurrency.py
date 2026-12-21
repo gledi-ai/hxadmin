@@ -23,7 +23,9 @@ BASELINE_INPUT = "_hx_edit_baseline"
 def edit_baseline(view: "ModelView[Any]", obj: Any, fields: Sequence[FormControl]) -> str:
     names: list[str] = []
     for field in fields:
-        if isinstance(field, Field) and not field.readonly and field.kind != "other":
+        if field.readonly:
+            continue
+        if isinstance(field, Field) and field.kind != "other":
             names.append(field.name)
         elif isinstance(field, RelationField):
             names.extend(field.fk_columns)
@@ -43,7 +45,11 @@ def baseline_matches(form: FormData, baseline: str) -> bool:
 
 
 async def lock_edit_query(
-    session: Database, model: type[Any] | Table, stmt: Select[Any]
+    session: Database,
+    model: type[Any] | Table,
+    stmt: Select[Any],
+    *,
+    require_supported: bool = True,
 ) -> Select[Any]:
     dialect = (
         session.dialect
@@ -65,8 +71,10 @@ async def lock_edit_query(
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
     elif dialect.name == "postgresql":
         stmt = stmt.with_for_update(of=model)
-    else:
+    elif require_supported:
         raise RuntimeError("Stale edit protection requires PostgreSQL or SQLite with aiosqlite.")
+    else:
+        stmt = stmt.with_for_update()
     return stmt.execution_options(populate_existing=True)
 
 

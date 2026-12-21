@@ -25,6 +25,7 @@
 {% set row_actions_by_pk = row_actions_by_pk|default({}) %}
 {% set can_edit = view.allows_operation(request, 'edit') %}
 {% set editable = view.list_edit_fields if push_url and can_edit else {} %}
+{% set list_fields = view._list_fields_for(request, result.rows) %}
 {% set actions = can_edit or view.allows_operation(request, 'delete') or row_actions_by_pk %}
 {% if related_create_url %}
 <div class="mb-3 flex justify-end">
@@ -63,9 +64,6 @@
 {% endif %}
 {% else %}
 <div class="space-y-2 sm:hidden">
-  {% set primary = view.list_fields|selectattr('name', 'equalto', view.link_name)|first|default(view.list_fields[0]) %}
-  {% set details = view.list_fields|rejectattr('name', 'equalto', primary.name)|list %}
-  {% set details = details[:3] + (details[3:]|selectattr('name', 'in', (view.list_relation_links|list) + (editable|list))|list) %}
   {% if selectable %}
   <label class="flex items-center gap-3 px-3 text-sm text-fg-muted">
     {{ select_all('mobile', '.hx-list', 'input[id^=pk-mobile-]:not(:disabled)') }}
@@ -73,21 +71,25 @@
   </label>
   {% endif %}
   {% for obj in result.rows %}
-  {% set row_editable = editable if editable and view._record_operation_allowed(request, 'edit', obj) else {} %}
+  {% set row_editable = view._list_editable_for(request, obj) if editable and view._record_operation_allowed(request, 'edit', obj) else {} %}
+  {% set row_fields = view._list_fields_for(request, [obj]) %}
+  {% set primary = row_fields|selectattr('name', 'equalto', view.link_name)|first|default(row_fields|first|default(none)) %}
+  {% set details = row_fields|rejectattr('name', 'equalto', primary.name if primary else '')|list %}
+  {% set details = details[:3] + (details[3:]|selectattr('name', 'in', (view.list_relation_links|list) + (editable|list))|list) %}
   <div class="rounded-lg border border-border bg-surface p-3 has-checked:border-accent/50 has-checked:bg-accent-soft/40">
     <div class="flex items-start gap-3">
       {% if selectable %}
-      <input type="checkbox" id="pk-mobile-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="wide" aria-label="{{ gettext('Select %(record)s', record=view._record_label(obj)) }}" class="mt-1">
+      <input type="checkbox" id="pk-mobile-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="wide" aria-label="{{ gettext('Select %(record)s', record=view._safe_record_label(request, obj)) }}" class="mt-1">
       {% endif %}
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
-          {% call list_cell(obj, primary, row_editable) %}
-          {% if primary.name == view.link_name and view.allows_operation(request, 'view') %}
+          {% if primary %}{% call list_cell(obj, primary, row_editable) %}
+          {% if primary.name not in view.list_relation_links and view.allows_operation(request, 'view') %}
           <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) ~ list_suffix|default('') }}" class="truncate font-medium text-accent hover:underline">{{ m.cell(view, primary, view.cell(obj, primary.name), link=False) }}</a>
           {% else %}
           <span class="truncate font-medium">{{ m.cell(view, primary, view.cell(obj, primary.name), link=primary.name in view.list_relation_links) }}</span>
           {% endif %}
-          {% endcall %}
+          {% endcall %}{% elif view.allows_operation(request, 'view') %}<a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}">{{ view._safe_record_label(request, obj) }}</a>{% else %}{{ view._safe_record_label(request, obj) }}{% endif %}
           {% if actions %}{{ m.row_menu(view, obj, row_actions_by_pk.get(view.pk_of(obj), ()), id_prefix='card-') }}{% endif %}
         </div>
         {% if details %}
@@ -107,10 +109,10 @@
     <thead class="sticky top-0 z-10 bg-surface-2 text-left text-xs uppercase tracking-wide text-fg-muted">
       <tr>
         {% if selectable %}<th class="w-8 px-3 py-2">{{ select_all('desktop', 'table', 'input[name=pks]:not(:disabled)') }}</th>{% endif %}
-        {% for field in view.list_fields %}
+        {% for field in list_fields %}
         <th class="px-3 py-2 font-medium{{ '' if field.name == view.stretch_name else ' w-px whitespace-nowrap' }}{{ ' text-right' if field.kind in ('int', 'float', 'decimal') else '' }}">
           {% set sort_name = view.sort_headers.get(field.name) %}
-          {% if sort_name %}
+          {% if sort_name and view._query_field_allowed(sort_name) %}
             {% set active = params.sort == sort_name %}
             {% set next_dir = 'desc' if active and params.dir == 'asc' else 'asc' %}
             <a href="{{ base_url }}?{{ params.qs(sort=sort_name, dir=next_dir, page=1) }}"
@@ -124,27 +126,27 @@
           {% endif %}
         </th>
         {% endfor %}
-        {% if view.stretch_name is none %}<th aria-hidden="true" class="p-0"></th>{% endif %}
+        {% if view.stretch_name is none or view.field_permissions %}<th aria-hidden="true" class="p-0"></th>{% endif %}
         {% if actions %}<th class="w-0 px-3 py-2"></th>{% endif %}
       </tr>
     </thead>
     <tbody class="divide-y divide-border">
       {% for obj in result.rows %}
-      {% set row_editable = editable if editable and view._record_operation_allowed(request, 'edit', obj) else {} %}
+      {% set row_editable = view._list_editable_for(request, obj) if editable and view._record_operation_allowed(request, 'edit', obj) else {} %}
       <tr class="hover:bg-surface-2 has-checked:bg-accent-soft/40">
-        {% if selectable %}<td class="px-3 py-2"><input type="checkbox" id="pk-desktop-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="!wide" aria-label="{{ gettext('Select %(record)s', record=view._record_label(obj)) }}"></td>{% endif %}
-        {% for field in view.list_fields %}
+        {% if selectable %}<td class="px-3 py-2"><input type="checkbox" id="pk-desktop-{{ view.pk_of(obj) }}" name="pks" value="{{ view.pk_of(obj) }}" form="bulk" :disabled="!wide" aria-label="{{ gettext('Select %(record)s', record=view._safe_record_label(request, obj)) }}"></td>{% endif %}
+        {% for field in list_fields %}
         <td class="px-3 py-2{{ '' if field.name == view.stretch_name else ' whitespace-nowrap' }}{{ ' text-right tabular-nums' if field.kind in ('int', 'float', 'decimal') else '' }}">
-          {%- call list_cell(obj, field, row_editable) -%}
+          {%- if view._field_visible(request, "view", field.name, obj) -%}{%- call list_cell(obj, field, row_editable) -%}
             {% if field.name == view.link_name and view.allows_operation(request, 'view') %}
             <a href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) ~ list_suffix|default('') }}" class="font-medium text-accent hover:underline">{{ m.cell(view, field, view.cell(obj, field.name), link=False) }}</a>
             {% else %}
             {{ m.cell(view, field, view.cell(obj, field.name), link=field.name in view.list_relation_links) }}
             {% endif %}
-          {%- endcall -%}
+          {%- endcall -%}{%- endif -%}
         </td>
         {% endfor %}
-        {% if view.stretch_name is none %}<td aria-hidden="true" class="p-0"></td>{% endif %}
+        {% if not view.field_permissions and view.stretch_name is none %}<td aria-hidden="true" class="p-0"></td>{% elif view.field_permissions %}<td class="px-3">{% if view.field_permissions and view.allows_operation(request, 'view') and (not view.link_name or not view._field_visible(request, 'view', view.link_name, obj)) %}<a class="text-accent" href="{{ admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj)) }}">{{ gettext('View') }}</a>{% endif %}</td>{% endif %}
         {% if actions %}
         <td class="px-3 py-2 text-right">{{ m.row_menu(view, obj, row_actions_by_pk.get(view.pk_of(obj), ())) }}</td>
         {% endif %}

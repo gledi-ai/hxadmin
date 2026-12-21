@@ -90,6 +90,7 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 | Attribute | Default | Meaning |
 |---|---|---|
 | `list_columns` | all columns | Columns and relations shown in the list |
+| `field_permissions` | `{}` | [Dynamic access rules](#permissions-per-field) for individual fields |
 | `list_editable` | `()` | Writable scalar columns [editable from the list page](lists.md#inline-editing) |
 | `list_presets` / `default_list_preset` | `()` / `None` | [Named list presets](lists.md#named-list-presets) and the optional default key |
 | `list_relation_links` | `()` | To-one relationships in `list_columns` that link to their related records |
@@ -261,6 +262,69 @@ The hook is synchronous and defaults to allowing the operation. Use loaded attri
 
 The hook sees the existing record before submitted values are applied. It also gates edits to existing children in inline forms and CSV updates. Use [`validate_write`](forms.md#validating-proposed-writes) for rules about submitted changes, such as who may reassign a task. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hooks](actions.md#permissions).
 
+### Permissions per field
+
+Declare `field_permissions` on a `ModelView` or `TableView` to control a field in addition to the view and record permissions. Django Admin provides request- and object-aware hooks for selecting, excluding and making form fields read-only (`get_fields`, `get_exclude`, `get_readonly_fields`). Hxadmin uses the same context with an explicit operation for each field rule. [Django Admin reference](https://docs.djangoproject.com/en/stable/ref/contrib/admin/#django.contrib.admin.ModelAdmin.get_readonly_fields).
+
+```python
+from collections.abc import Mapping
+from typing import ClassVar
+
+from starlette.requests import Request
+
+from hxadmin import FieldAccess, FieldOperation, FieldPermission, ModelView
+
+
+def internal_notes_access(
+    request: Request, operation: FieldOperation, obj: Task | None
+) -> FieldAccess:
+    if not request.state.hxadmin_user.is_manager:
+        return FieldAccess.HIDDEN
+    return FieldAccess.EDITABLE
+
+
+def priority_access(
+    request: Request, operation: FieldOperation, obj: Task | None
+) -> FieldAccess:
+    if obj is not None and obj.status == TaskStatus.done:
+        return FieldAccess.READ_ONLY
+    return FieldAccess.EDITABLE
+
+
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    field_permissions: ClassVar[Mapping[str, FieldPermission[Task]]] = {
+        "internal_notes": internal_notes_access,
+        "created_at": FieldAccess.READ_ONLY,
+        "priority": {"edit": priority_access},
+    }
+```
+
+A rule may be an access value, a synchronous callable, or a mapping of operations to either. `FieldAccess` has three values.
+
+| Access | Read behavior | Write behavior |
+|---|---|---|
+| `HIDDEN` | Omit the field and its value | Exclude it from submitted assignments |
+| `READ_ONLY` | Display its existing value | Exclude it from submitted assignments |
+| `EDITABLE` | Display its value | Permit input when enabled by the view's existing configuration and permission hooks |
+
+`FieldOperation` is `"view"` (lists, details, related tabs, history), `"create"`, `"edit"` (including inline rows and list-cell editing), or `"export"`. CSV creation and update use `"create"` and `"edit"`, respectively. An operation missing from a mapping defaults to `EDITABLE`. A field with no rule also defaults to `EDITABLE`. List-cell editing requires visibility in `"view"` and editability in `"edit"`.
+
+The callback receives the request, the operation and the persisted record before any proposed values are applied. On creation the record is `None`. On `TableView[T]` it receives the object returned by `map_row`, using the configured SQL column key to select the rule. Keep rules synchronous and side-effect-free. If a rule needs related ORM data, eager-load it in `get_query(request)`.
+
+Field rules restrict configured fields and respect the existing view and record permissions, form exclusions, static `Field.readonly`, primary-key restrictions and approval configuration. They support scalar columns, relationships, files and form-only `ExtraField` inputs. A relationship and its local foreign-key columns use the most restrictive of their rules. Assigning a collection also checks protected foreign keys and inverse relationships on affected child records. Hidden controls are omitted from the form layout. Read-only relationships and files are displayed without a picker or upload control.
+
+Interactive forms discard submitted values for hidden and read-only fields, including checkbox, relationship and file inputs. They validate the remaining editable fields and pass only their values to `validate_write` and save hooks. Required protected create fields need a database default or a value supplied by application save logic. List-cell editing and protected file/relationship lookup URLs enforce the same policy on the server. Inline groups also respect the parent relationship's access, and each child uses its own rule and record state. CSV imports reject protected input columns or rows in preview and confirmation, and a failed confirmation rolls back the batch.
+
+Lists and exports omit columns hidden for every returned row and leave a blank cell when visibility varies across those rows. Audit history uses the reader's current field permissions, and change requests require editability at submission and approval. Built-in labels fall back to the record identity when mapped fields are hidden. Primary-key values used for record identity remain part of URLs and selection controls.
+
+Search, ordering, filters and CSV match keys can reveal values through their effect on results. Hxadmin disables these query operations for fields that may be hidden in `"view"` or `"export"`, including to-one relation paths targeting a protected column. Use operation-specific mappings for create-only and edit-only restrictions when a field is always readable. Dynamic rules are evaluated again on every request, including confirmation of a CSV preview.
+
+Application-defined `format_*` methods, custom filters, template overrides, actions and save hooks are trusted application code. Use the existing action permissions and `validate_write` to express constraints on application-defined mutations and on combinations of submitted values. Keep custom rendering and queries consistent with field visibility when they combine several fields.
+
+Try the ORM demo with `staff@example.com` to see hidden user emails, or `grace@example.com` to see read-only task assignments and priority on completed tasks. The inventory demo's native Core admin at `/core-admin/` demonstrates a read-only SKU on edit and a record-dependent price rule.
+
 ### Async and relations
 
 Relationships used in lists and detail are eager-loaded. Anything a template or `format_` method touches beyond those must be loaded by `get_query`, because async SQLAlchemy cannot lazy-load: touching an unloaded relationship raises `MissingGreenlet`. For example, to show the project's name next to the title in a list that does not have a `project` column:
@@ -291,6 +355,7 @@ A registered view also has methods and attributes that hxadmin's templates use. 
 | `pk_of(obj)` | The row's primary key as it appears in URLs (composite keys `;`-joined) |
 | `pk_clauses(pk)` | `where` clauses matching a URL primary key, for `select(...).where(*view.pk_clauses(pk))` |
 | `cell(obj, name)` | The value shown for a field: `format_<name>(obj)` when defined, else the attribute |
+| `field_access(request, operation, name, obj=None)` | The resolved dynamic `FieldAccess` value for a field and record |
 | `badge_tone(name, raw)` | The `badges` tone of one value (`"neutral"` when none is declared) |
 | `permitted_actions(request, *, bulk)` | The row or bulk actions the current user may run, in declaration order; each has `name`, `label`, `bulk`, `confirm` and `method` |
 | `action_handler(name)` | The bound handler method of an action |

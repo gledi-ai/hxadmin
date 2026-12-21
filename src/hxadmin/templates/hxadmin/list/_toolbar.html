@@ -7,7 +7,7 @@
     <span class="pointer-events-none absolute inset-y-0 left-2 flex items-center text-fg-muted">{{ m.icon('search', 'size-4') }}</span>
     <input type="search" id="list-q" name="q" value="{{ params.q }}" placeholder="{{ gettext('Search %(model)s', model=view.name_plural|lower) }}"
            class="h-8 w-full rounded-md border border-input bg-surface pl-8 pr-2 text-sm"
-           {% if not view.searchable %}disabled{% endif %}>
+           {% if not view._search_names %}disabled{% endif %}>
   </label>
   {% if filters or advanced_filter_schema %}
   <div class="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto max-sm:order-last max-sm:basis-full px-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">

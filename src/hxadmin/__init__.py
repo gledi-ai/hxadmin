@@ -5,6 +5,7 @@ from hxadmin.admin import HxAdmin
 from hxadmin.advanced_filters import CustomFilter, FilterGroup, FilterRule
 from hxadmin.approvals import define_approval_table
 from hxadmin.audit import define_audit_table
+from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
 from hxadmin.forms import FormError
@@ -23,6 +24,9 @@ __all__ = [
     "CustomFilter",
     "ExtraField",
     "Field",
+    "FieldAccess",
+    "FieldOperation",
+    "FieldPermission",
     "FileField",
     "FileStorage",
     "FilterGroup",

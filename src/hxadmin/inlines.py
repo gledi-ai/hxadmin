@@ -14,6 +14,8 @@ from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
+from hxadmin.concurrency import lock_edit_query
+from hxadmin.field_permissions import FieldAccess
 from hxadmin.fields import FormControl, RelationField
 from hxadmin.forms import FormErrors, build_schema, initial_values, parse_form, validate
 from hxadmin.i18n import gettext
@@ -43,6 +45,18 @@ def related_form_fields(
     )
 
 
+def allows_parent_binding(
+    view: ModelView[Any], request: Request, relationship: RelationshipProperty[Any]
+) -> bool:
+    names = {
+        relationship.mapper.get_property_by_column(child).key
+        for _, child in relationship.synchronize_pairs
+    }
+    if relationship.back_populates:
+        names.add(relationship.back_populates)
+    return all(view._field_editable(request, "create", name) for name in names)
+
+
 @dataclass(slots=True)
 class InlineRow:
     marker: str
@@ -65,6 +79,8 @@ class InlineGroup:
     relationship: RelationshipProperty[Any]
     can_create: bool
     can_edit: bool
+    request: Request
+    readonly: bool = False
     rows: list[InlineRow] = field(default_factory=list)
     truncated: bool = False
 
@@ -73,11 +89,15 @@ class InlineGroup:
         return f"_hx_inline.{self.index}"
 
     def new_row(self, admin: HxAdmin, marker: str | None = None) -> InlineRow:
-        fields = related_form_fields(self.view.writable_fields, self.relationship)
+        fields = self.view._form_fields_for(
+            self.request,
+            related_form_fields(self.view.writable_fields, self.relationship),
+            created=True,
+        )
         return InlineRow(
             marker or f"{self.prefix}.{uuid4().hex}",
             fields,
-            initial_values(admin, self.view, None, fields),
+            initial_values(admin, self.view, None, fields, request=self.request),
             active=True,
         )
 
@@ -91,17 +111,25 @@ class InlineChange:
 
 
 def inline_group(
-    admin: HxAdmin, request: Request, view: ModelView[Any], name: str
+    admin: HxAdmin, request: Request, view: ModelView[Any], name: str, *, parent: Any = None
 ) -> InlineGroup | None:
     if name not in view.form_inlines:
+        return None
+    access = view.field_access(request, "create" if parent is None else "edit", name, parent)
+    if access is FieldAccess.HIDDEN or (parent is None and access is FieldAccess.READ_ONLY):
         return None
     relationship = inspect(view.model, raiseerr=True).relationships[name]
     target = admin.view_for(relationship.mapper.class_)
     if target is None or not target.is_accessible(request):
         return None
-    can_create = target.allows_operation(request, "create")
-    can_edit = target.allows_operation(request, "edit")
-    if not (can_create or can_edit):
+    readonly = access is FieldAccess.READ_ONLY
+    can_create = (
+        not readonly
+        and target.allows_operation(request, "create")
+        and allows_parent_binding(target, request, relationship)
+    )
+    can_edit = not readonly and target.allows_operation(request, "edit")
+    if not (can_create or can_edit or (readonly and target.allows_operation(request, "view"))):
         return None
     return InlineGroup(
         view.form_inlines.index(name),
@@ -111,6 +139,8 @@ def inline_group(
         relationship,
         can_create,
         can_edit,
+        request,
+        readonly,
     )
 
 
@@ -120,15 +150,19 @@ async def load_inlines(
     session: AsyncSession,
     view: ModelView[Any],
     parent: Any,
+    *,
+    lock: bool = False,
 ) -> list[InlineGroup]:
-    groups = inline_groups(admin, request, view)
+    groups = inline_groups(admin, request, view, parent=parent)
     for group in groups:
-        if not group.can_edit:
+        if not group.can_edit and not group.readonly:
             continue
         target = group.view
         fields = related_form_fields(target.edit_fields, group.relationship)
         relation_filter = with_parent(parent, group.relationship.class_attribute)
         stmt = target.get_query(request).where(relation_filter)
+        if lock and group.can_edit and target._dynamic_field_permissions:
+            stmt = await lock_edit_query(session, target.model, stmt, require_supported=False)
         stmt = with_relations(stmt, target.model, target.edit_fields)
         pk_columns = group.relationship.mapper.primary_key
         rows = (
@@ -138,15 +172,18 @@ async def load_inlines(
         )
         group.truncated = len(rows) > _INLINE_LIMIT
         for obj in rows[:_INLINE_LIMIT]:
-            editable = target.is_record_operation_allowed(request, "edit", obj)
+            row_fields = target._form_fields_for(request, fields, created=False, obj=obj)
+            editable = group.can_edit and target.is_record_operation_allowed(request, "edit", obj)
             group.rows.append(
                 InlineRow(
                     f"{group.prefix}.{uuid4().hex}",
-                    fields if editable else (),
-                    initial_values(admin, target, obj, fields) if editable else {},
+                    row_fields if editable else (),
+                    initial_values(admin, target, obj, row_fields, request=request)
+                    if editable
+                    else {},
                     obj=obj,
                     pk=target.pk_of(obj),
-                    label=target.display(obj),
+                    label=target._safe_record_label(request, obj),
                     editable=editable,
                 )
             )
@@ -154,11 +191,16 @@ async def load_inlines(
 
 
 def inline_groups(
-    admin: HxAdmin, request: Request, view: ModelView[Any], *, created: bool = False
+    admin: HxAdmin,
+    request: Request,
+    view: ModelView[Any],
+    *,
+    created: bool = False,
+    parent: Any = None,
 ) -> list[InlineGroup]:
     groups = []
     for name in view.form_inlines:
-        group = inline_group(admin, request, view, name)
+        group = inline_group(admin, request, view, name, parent=parent)
         if group is not None and (not created or group.can_create):
             groups.append(group)
     return groups
@@ -170,7 +212,6 @@ def parse_inlines(
     by_prefix = {group.prefix: group for group in groups}
     existing = {group.prefix: {row.pk: row for row in group.rows} for group in groups}
     seen: set[tuple[type[Any], str]] = set()
-    schemas = {}
     changes = []
     for marker, key in form.multi_items():
         if not _ROW_MARKER.fullmatch(marker):
@@ -206,9 +247,7 @@ def parse_inlines(
             raise HTTPException(status.HTTP_403_FORBIDDEN)
         created = row.pk is None
         raw = parse_form(row.fields, form, created=created, prefix=f"{marker}.")
-        schema_key = (prefix, created)
-        if schema_key not in schemas:
-            schemas[schema_key] = build_schema(group.view.model, row.fields)
-        values, row.errors = validate(schemas[schema_key], raw)
+        schema = build_schema(group.view.model, row.fields)
+        values, row.errors = validate(schema, raw)
         changes.append(InlineChange(group, row, raw, values))
     return changes

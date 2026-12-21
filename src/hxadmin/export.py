@@ -10,6 +10,7 @@ from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 import anyio.to_thread
+from starlette.requests import Request
 from starlette.responses import Response
 
 from hxadmin.fields import Field, RelationField
@@ -41,14 +42,19 @@ def check_export_formats(owner: str, formats: Sequence[str]) -> None:
 
 
 def cell_value(
-    admin: "HxAdmin", view: "ModelView[Any]", field: Field | RelationField, obj: Any
+    admin: "HxAdmin",
+    view: "ModelView[Any]",
+    field: Field | RelationField,
+    obj: Any,
+    *,
+    request: Request | None = None,
 ) -> Any:
     """The plain value exported for `field` of `obj`: `format_<name>` output or a typed value."""
     value = view.cell(obj, field.name)
     if field.name in view.formatted or value is None:
         return value
     if isinstance(field, RelationField):
-        return len(value) if field.multiple else admin.display(value)
+        return len(value) if field.multiple else admin._display_for(value, request)
     if field.kind == "json":
         return json.dumps(value, ensure_ascii=False, default=str)
     if isinstance(value, enum.Enum):
@@ -160,12 +166,32 @@ def xlsx_bytes(title: str, headers: Sequence[str], rows: Sequence[Sequence[Any]]
 
 
 async def export_response(
-    admin: "HxAdmin", view: "ModelView[Any]", fmt: str, rows: Sequence[Any]
+    admin: "HxAdmin",
+    view: "ModelView[Any]",
+    fmt: str,
+    rows: Sequence[Any],
+    *,
+    request: Request | None = None,
 ) -> Response:
     """A download of `rows` in `fmt` (`csv` or `xlsx`) with the view's export columns."""
     fields = view.export_fields
+    if request is not None and view.field_permissions:
+        fields = tuple(
+            f
+            for f in fields
+            if any(view._field_visible(request, "export", f.name, row) for row in rows)
+            or (not rows and view._query_field_allowed(f.name))
+        )
     headers = [f.label for f in fields]
-    table = [[cell_value(admin, view, f, row) for f in fields] for row in rows]
+    table = [
+        [
+            cell_value(admin, view, f, row, request=request)
+            if request is None or view._field_visible(request, "export", f.name, row)
+            else None
+            for f in fields
+        ]
+        for row in rows
+    ]
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
     if fmt == "xlsx":
         body = await anyio.to_thread.run_sync(xlsx_bytes, view.name_plural, headers, table)
@@ -174,4 +200,7 @@ async def export_response(
         body = csv_bytes(headers, table)
         media_type = CSV_MEDIA_TYPE
     disposition = f'attachment; filename="{view.identity}-{stamp}.{fmt}"'
-    return Response(body, media_type=media_type, headers={"Content-Disposition": disposition})
+    response_headers = {"Content-Disposition": disposition}
+    if request is not None and any(v.field_permissions for v in admin.views.values()):
+        response_headers["Cache-Control"] = "private, no-store"
+    return Response(body, media_type=media_type, headers=response_headers)

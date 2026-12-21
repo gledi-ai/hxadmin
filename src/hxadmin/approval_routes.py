@@ -49,6 +49,8 @@ async def _refresh_user(request: Request, session: Database) -> None:
 def _check_policy(
     request: Request, view: ModelView[Any], obj: Any, values: Mapping[str, object]
 ) -> None:
+    if any(not view._field_editable(request, "edit", name, obj) for name in values):
+        raise HTTPException(status.HTTP_403_FORBIDDEN)
     view.validate_write(
         request, view._mapped_record(obj), WriteProposal(values=values, extra={}, files={})
     )
@@ -66,6 +68,14 @@ async def _target(
     if not view._record_operation_allowed(request, "edit", obj):
         raise HTTPException(status.HTTP_403_FORBIDDEN)
     return obj
+
+
+def _can_read_proposal(request: Request, view: ModelView[Any], obj: Any, entry: RowMapping) -> bool:
+    return all(
+        view._field_visible(request, "view", name, obj)
+        and view._field_visible(request, "edit", name, obj)
+        for name in entry["values"]
+    )
 
 
 def _baseline_token(baseline: Mapping[str, Any], revision: int) -> str:
@@ -114,6 +124,8 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             request, view._mapped_record(obj)
         ):
             raise HTTPException(status.HTTP_404_NOT_FOUND)
+        if not _can_read_proposal(request, view, obj, entry):
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
         return view, entry, obj, actor
 
     @router.api_route("/{identity}/{pk}/_request-change", methods=["GET", "POST"])
@@ -129,13 +141,19 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             raise HTTPException(status.HTTP_404_NOT_FOUND)
         obj = await _target(request, session, view, pk)
         key = view.pk_of(obj)
-        fields = view.approval_form_fields
+        fields = view._visible_approval_fields(request, obj)
+        if not fields:
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
+        if fields != view.approval_form_fields:
+            schema = build_schema(view._source, fields)
         baseline = await session.run_sync(
             lambda _: view._record_snapshot(obj, view.approval_fields)
         )
         revision = await audit.revision(session, identity, key)
-        token = _baseline_token(baseline, revision)
-        values = await session.run_sync(lambda _: initial_values(admin, view, obj, fields))
+        token = _baseline_token({field.name: baseline[field.name] for field in fields}, revision)
+        values = await session.run_sync(
+            lambda _: initial_values(admin, view, obj, fields, request=request)
+        )
         errors = FormErrors()
         reason = ""
         response_status = status.HTTP_200_OK
@@ -245,12 +263,13 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                 if (
                     obj is not None
                     and view._record_operation_allowed(request, "edit", obj)
+                    and _can_read_proposal(request, view, obj, entry)
                     and (
                         entry.requester_id == actor
                         or view.is_approval_allowed(request, view._mapped_record(obj))
                     )
                 ):
-                    entries.append((entry, view._record_label(obj)))
+                    entries.append((entry, view._safe_record_label(request, obj)))
             if len(batch) < APPROVAL_PAGE_SIZE:
                 break
             cursor = batch[-1].id
@@ -292,6 +311,9 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                 "obj": obj,
                 "entry": entry,
                 "can_review": entry.state == "pending" and entry.requester_id != actor,
+                "can_approve": all(
+                    view._field_editable(request, "edit", name, obj) for name in entry["values"]
+                ),
                 "record_url": admin.url(request, f"/{identity}/{entry.record_key}"),
                 "queue_url": admin.url(request, queue_path.format(identity=identity)),
                 "review_url": admin.url(request, path),
@@ -319,9 +341,15 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                     status.HTTP_409_CONFLICT, _("This request has already been reviewed.")
                 )
             obj = await _target(request, session, view, entry.record_key, lock=True)
-            if not view.is_approval_allowed(request, view._mapped_record(obj)):
+            if not view.is_approval_allowed(
+                request, view._mapped_record(obj)
+            ) or not _can_read_proposal(request, view, obj, entry):
                 raise HTTPException(status.HTTP_403_FORBIDDEN)
             if decision == "approved":
+                if any(
+                    not view._field_editable(request, "edit", name, obj) for name in entry["values"]
+                ):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN)
                 baseline = await session.run_sync(
                     lambda _: view._record_snapshot(obj, view.approval_fields)
                 )

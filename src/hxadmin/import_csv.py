@@ -129,8 +129,31 @@ def _validate_row(
     return CsvRow(line, cells, values, errors)
 
 
+def import_fields_for(
+    view: "ModelView[Any]", request: Request, *, update: bool
+) -> tuple[Field | RelationField, ...]:
+    if update:
+        return (
+            *view.import_key_fields,
+            *(f for f in view.import_update_fields if view._potentially_editable("edit", f.name)),
+        )
+    return tuple(f for f in view.import_fields if view._field_editable(request, "create", f.name))
+
+
+def check_import_access(
+    request: Request, view: "ModelView[Any]", obj: Any, columns: Sequence[str], *, update: bool
+) -> None:
+    operation = "edit" if update else "create"
+    for name in columns:
+        if update and name in view.import_match_fields:
+            if not view._query_field_allowed(name):
+                raise FormError(_("No accessible record matches this row."))
+        elif not view._field_editable(request, operation, name, obj):
+            raise FormError(_("You don't have permission to write this field."), field=name)
+
+
 def parse_import(
-    view: "ModelView[Any]", data: bytes, *, update: bool
+    view: "ModelView[Any]", data: bytes, *, update: bool, request: Request | None = None
 ) -> tuple[list[str], list[CsvRow]]:
     try:
         source = data.decode("utf-8-sig")
@@ -146,6 +169,8 @@ def parse_import(
         fields = (
             (*view.import_key_fields, *view.import_update_fields) if update else view.import_fields
         )
+        if request is not None:
+            fields = import_fields_for(view, request, update=update)
         if set(columns).difference(f.name for f in fields):
             raise CsvImportError(
                 _("The header contains unknown columns. Use the template's field names.")
@@ -159,6 +184,15 @@ def parse_import(
             )
         else:
             schema = view.import_schema
+            if request is not None and view.field_permissions:
+                mapped_fields = tuple(
+                    f for f in view.writable_fields if isinstance(f, (Field, RelationField))
+                )
+                schema = build_schema(
+                    view._source,
+                    view._form_fields_for(request, mapped_fields, created=True),
+                    custom_widgets=False,
+                )
             required = [
                 name
                 for name, info in schema.model_fields.items()
@@ -198,6 +232,8 @@ async def update_target(
     *,
     confirm: bool,
 ) -> Any:
+    if any(not view._query_field_allowed(name) for name in view.import_match_fields):
+        raise FormError(_("No accessible record matches this row."))
     stmt = view.get_query(request)
     if isinstance(session, AsyncConnection):
         table = view._source
@@ -208,8 +244,10 @@ async def update_target(
                 for name in view.import_match_fields
             )
         )
-        if confirm and view.prevent_stale_writes:
-            stmt = await lock_edit_query(session, table, stmt)
+        if confirm and (view.prevent_stale_writes or view._dynamic_field_permissions):
+            stmt = await lock_edit_query(
+                session, table, stmt, require_supported=view.prevent_stale_writes
+            )
         matches = await view_rows(session, view, stmt.limit(2))
     else:
         columns = inspect(view.model, raiseerr=True).columns
@@ -219,7 +257,9 @@ async def update_target(
                 for name in view.import_match_fields
             )
         )
-        if confirm:
+        if confirm and view._dynamic_field_permissions:
+            stmt = await lock_edit_query(session, view.model, stmt, require_supported=False)
+        elif confirm:
             stmt = stmt.with_for_update(of=view.model)
         else:
             fields = [f for f in view.import_update_fields if f.name in row.values]

@@ -10,7 +10,7 @@
     <time class="text-fg-muted" datetime="{{ entry.occurred_at.strftime('%Y-%m-%dT%H:%M:%SZ') }}">{{ entry.occurred_at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>
   </div>
   <dl class="mt-4 space-y-2 text-sm">
-    {% for field, change in entry.changes|dictsort if field in view.audit_fields %}
+    {% for field, change in entry.changes|dictsort if field in history_fields %}
     <div class="grid gap-1 md:grid-cols-2">
       <dt class="font-medium break-words">{{ field }}</dt>
       <dd class="min-w-0 break-words">

@@ -1,12 +1,19 @@
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from fastapi import FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
 
@@ -14,13 +21,17 @@ from demos.audit import upgrade_audit_table
 from demos.tables.auth import DEMO_EMAIL, DEMO_PASSWORD, authenticate, current_user
 from demos.tables.models import ExchangeRate, Product, StockMove, Warehouse
 from demos.tables.seed import seed
-from demos.tables.tables import metadata
+from demos.tables.tables import metadata, products
 from hxadmin import (
     ActionResult,
     BadgeTone,
     ExtraField,
+    FieldAccess,
+    FieldOperation,
+    FieldPermission,
     HxAdmin,
     ModelView,
+    TableView,
     action,
     define_audit_table,
 )
@@ -109,9 +120,30 @@ class WarehouseView(ModelView[Warehouse]):
         return obj.name
 
 
+@dataclass(frozen=True)
+class ProductRecord:
+    sku: str
+    name: str
+    price: Decimal
+    currency: str
+
+
+def price_access(
+    request: Request, operation: FieldOperation, obj: ProductRecord | Product | None
+) -> FieldAccess:
+    if obj is not None and obj.price >= Decimal("100"):
+        return FieldAccess.READ_ONLY
+    return FieldAccess.EDITABLE
+
+
 @admin.register
 class ProductView(ModelView[Product]):
     model = Product
+    field_permissions: ClassVar[Mapping[str, FieldPermission[Product]]] = {
+        "sku": {"edit": FieldAccess.READ_ONLY},
+        "price": {"edit": price_access},
+    }
+    list_editable = ("price",)
     category = "Inventory"
     icon = "package"
     searchable = ("sku", "name")
@@ -159,3 +191,48 @@ class ExchangeRateView(ModelView[ExchangeRate]):
     category = "Reference"
     icon = "coins"
     default_sort = ("currency", "asc")
+
+
+# A native Core view of the same product table uses a request-scoped connection.
+async def get_connection() -> AsyncIterator[AsyncConnection]:
+    async with engine.connect() as connection:
+        yield connection
+
+
+core_admin = HxAdmin(
+    app,
+    connection=get_connection,
+    auth=current_user,
+    prefix="/core-admin",
+    title="Core inventory admin",
+    login_url="/login",
+    logout_url="/logout",
+    audit_table=audit_table,
+    audit_actor=lambda user: user["email"],
+)
+
+
+@core_admin.register
+class CoreProductView(TableView[ProductRecord]):
+    table = products
+    name = "Product"
+    name_plural = "Products"
+    icon = "package"
+    list_columns = ("sku", "name", "price", "currency")
+    searchable = ("sku", "name")
+    list_editable = ("price",)
+    field_permissions: ClassVar[Mapping[str, FieldPermission[ProductRecord]]] = {
+        "sku": {"edit": FieldAccess.READ_ONLY},
+        "price": {"edit": price_access},
+    }
+    export_formats = ("csv", "xlsx")
+    import_columns = ("sku", "name", "price", "currency")
+    import_match_fields = ("sku",)
+    import_update_columns = ("name", "price")
+    audit_fields = ("name", "price", "currency")
+
+    def map_row(self, row: Mapping[str, Any]) -> ProductRecord:
+        return ProductRecord(row["sku"], row["name"], row["price"], row["currency"])
+
+    def display(self, obj: ProductRecord) -> str:
+        return obj.name
