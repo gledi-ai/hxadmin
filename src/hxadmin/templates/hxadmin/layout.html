@@ -244,14 +244,45 @@
           selected: initial,
           open: false,
           query: "",
+          loaded: false,
+          _notify: function () {
+            var el = this.$el;
+            if (!el) return;
+            this.$nextTick(function () {
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+          },
           pick: function (pk, label) {
+            var prev = JSON.stringify(this.selected.map(function (s) { return s.pk; }));
             if (!this.multiple) this.selected = [];
             if (!this.selected.some(function (s) { return s.pk === pk; })) this.selected.push({ pk: pk, label: label });
             this.query = "";
             this.open = false;
+            var next = JSON.stringify(this.selected.map(function (s) { return s.pk; }));
+            if (prev !== next) this._notify();
           },
           remove: function (pk) {
+            var prev = this.selected.length;
             this.selected = this.selected.filter(function (s) { return s.pk !== pk; });
+            if (this.selected.length !== prev) this._notify();
+          },
+          maybeLoad: function () {
+            if (this.loaded) return;
+            this.loaded = true;
+            var input = this.$el && this.$el.querySelector('input[role="combobox"]');
+            if (input) input.dispatchEvent(new CustomEvent("hxadmin-lookup"));
+          },
+          invalidateOptions: function () {
+            this.loaded = false;
+            var opts = this.$el && this.$el.querySelector(".combobox-options");
+            if (opts) opts.innerHTML = "";
+            if (this.open) this.maybeLoad();
+          },
+          applyValidSelection: function (validItems) {
+            var prev = JSON.stringify(this.selected.map(function (s) { return s.pk; }));
+            this.selected = validItems.map(function (pair) { return { pk: pair[0], label: pair[1] }; });
+            var next = JSON.stringify(this.selected.map(function (s) { return s.pk; }));
+            return prev !== next;
           },
         };
       });
@@ -629,13 +660,301 @@
     window.hxadminResetList = function () {
       hxadminClearInputs(function (name) { return name.indexOf("f.") === 0 || name === "advanced" || name === "q"; });
     };
+    window.hxadminDependencies = (function () {
+      var controllers = new WeakMap();
+      var generations = new WeakMap();
+
+      function parseDep(wrapper) {
+        var raw = wrapper && wrapper.dataset && wrapper.dataset.fieldDep;
+        if (!raw) return null;
+        try { return JSON.parse(raw); } catch { return null; }
+      }
+
+      function fieldWrappers(form) {
+        return Array.from(form.querySelectorAll("[data-field]"));
+      }
+
+      function findWrapper(form, prefix, name) {
+        return fieldWrappers(form).find(function (w) {
+          return (w.dataset.fieldPrefix || "") === prefix && w.dataset.field === name;
+        }) || null;
+      }
+
+      function comboboxData(wrapper) {
+        var box = wrapper && wrapper.querySelector(".combobox");
+        if (!box) return null;
+        if (box._hxCombobox) return box._hxCombobox;
+        if (typeof Alpine !== "undefined" && typeof Alpine.$data === "function") {
+          try { return Alpine.$data(box); } catch { return null; }
+        }
+        return null;
+      }
+
+      function readFieldValue(form, prefix, name) {
+        var wrapper = findWrapper(form, prefix, name);
+        if (!wrapper) return null;
+        var data = comboboxData(wrapper);
+        if (data && Array.isArray(data.selected)) {
+          if (data.multiple) return data.selected.map(function (s) { return s.pk; });
+          return data.selected.length ? data.selected[0].pk : null;
+        }
+        var fullName = prefix + name;
+        var inputs = Array.from(wrapper.querySelectorAll("[name]")).filter(function (el) {
+          return el.name === fullName && !el.disabled;
+        });
+        if (!inputs.length) return null;
+        if (inputs.length === 1) {
+          var el = inputs[0];
+          if (el.type === "checkbox") return Boolean(el.checked);
+          return el.value === "" ? null : el.value;
+        }
+        var vals = inputs.map(function (el) { return el.value; }).filter(function (v) { return v !== ""; });
+        return vals;
+      }
+
+      function buildForwardPayload(form, wrapper, dep) {
+        var prefix = wrapper.dataset.fieldPrefix || "";
+        var forward = {};
+        var parentForward = {};
+        var hasForward = false;
+        var hasParent = false;
+        (dep.forward || []).forEach(function (item) {
+          if (item.parent) {
+            parentForward[item.source] = readFieldValue(form, "", item.source);
+            hasParent = true;
+          } else {
+            forward[item.source] = readFieldValue(form, prefix, item.source);
+            hasForward = true;
+          }
+        });
+        return {
+          forward: hasForward ? forward : null,
+          parentForward: hasParent ? parentForward : null,
+        };
+      }
+
+      function collectParentValues(form) {
+        var values = {};
+        fieldWrappers(form).forEach(function (w) {
+          if ((w.dataset.fieldPrefix || "") === "") {
+            values[w.dataset.field] = readFieldValue(form, "", w.dataset.field);
+          }
+        });
+        return values;
+      }
+
+      function topoSort(items) {
+        var byName = new Map();
+        items.forEach(function (item) { byName.set(item.name, item); });
+        var indegree = new Map();
+        var children = new Map();
+        items.forEach(function (item) {
+          indegree.set(item.name, 0);
+          children.set(item.name, []);
+        });
+        items.forEach(function (item) {
+          var seen = new Set();
+          (item.dep.forward || []).forEach(function (fwd) {
+            if (!fwd.parent && byName.has(fwd.source) && !seen.has(fwd.source)) {
+              seen.add(fwd.source);
+              children.get(fwd.source).push(item.name);
+              indegree.set(item.name, indegree.get(item.name) + 1);
+            }
+          });
+        });
+        var queue = [];
+        items.forEach(function (item) {
+          if (indegree.get(item.name) === 0) queue.push(item.name);
+        });
+        var result = [];
+        while (queue.length) {
+          var current = queue.shift();
+          result.push(byName.get(current));
+          children.get(current).forEach(function (child) {
+            indegree.set(child, indegree.get(child) - 1);
+            if (indegree.get(child) === 0) queue.push(child);
+          });
+        }
+        return result;
+      }
+
+      function appendParams(baseUrl, forward, parentForward, selected) {
+        var sep = baseUrl.indexOf("?") >= 0 ? "&" : "?";
+        var params = new URLSearchParams();
+        if (forward) params.set("forward", JSON.stringify(forward));
+        if (parentForward) params.set("parent_forward", JSON.stringify(parentForward));
+        (selected || []).forEach(function (val) {
+          if (val !== null && val !== undefined && val !== "") params.append("selected", String(val));
+        });
+        var qs = params.toString();
+        return qs ? baseUrl + sep + qs : baseUrl;
+      }
+
+      function nextRequest(wrapper) {
+        var prev = controllers.get(wrapper);
+        if (prev) prev.abort();
+        var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (controller) controllers.set(wrapper, controller);
+        var gen = (generations.get(wrapper) || 0) + 1;
+        generations.set(wrapper, gen);
+        return { controller: controller, gen: gen };
+      }
+
+      async function refreshField(form, wrapper, dep, fetchImpl) {
+        var doFetch = fetchImpl || window.fetch.bind(window);
+        var payload = buildForwardPayload(form, wrapper, dep);
+        if (dep.kind === "combobox") {
+          var data = comboboxData(wrapper);
+          var selected = data && Array.isArray(data.selected)
+            ? data.selected.map(function (s) { return s.pk; })
+            : [];
+          if (data && typeof data.invalidateOptions === "function") data.invalidateOptions();
+          if (!selected.length) return false;
+          var req = nextRequest(wrapper);
+          var url = appendParams(dep.url, payload.forward, payload.parentForward, selected);
+          try {
+            var response = await doFetch(url, req.controller ? { signal: req.controller.signal } : {});
+            if (!response.ok || generations.get(wrapper) !== req.gen) return false;
+            var body = await response.json();
+            if (generations.get(wrapper) !== req.gen) return false;
+            if (data && typeof data.applyValidSelection === "function") {
+              return data.applyValidSelection(body.valid_selected || []);
+            }
+            return false;
+          } catch {
+            return false;
+          }
+        }
+        var select = wrapper.querySelector("select");
+        if (!select) return false;
+        var prevValue = select.value;
+        var req2 = nextRequest(wrapper);
+        var url2 = appendParams(
+          dep.url,
+          payload.forward,
+          payload.parentForward,
+          prevValue ? [prevValue] : []
+        );
+        try {
+          var resp = await doFetch(url2, req2.controller ? { signal: req2.controller.signal } : {});
+          if (!resp.ok || generations.get(wrapper) !== req2.gen) return false;
+          var json = await resp.json();
+          if (generations.get(wrapper) !== req2.gen) return false;
+          var options = json.options || [];
+          var validKeys = new Set((json.valid_selected || []).map(function (p) { return p[0]; }));
+          var keep = prevValue !== "" && validKeys.has(prevValue);
+          var newOpts = [];
+          if (!dep.required || !keep) {
+            var blank = document.createElement("option");
+            blank.value = "";
+            blank.textContent = "—";
+            newOpts.push(blank);
+          }
+          options.forEach(function (pair) {
+            var opt = document.createElement("option");
+            opt.value = pair[0];
+            opt.textContent = pair[1];
+            newOpts.push(opt);
+          });
+          select.replaceChildren.apply(select, newOpts);
+          select.value = keep ? prevValue : "";
+          return select.value !== prevValue;
+        } catch {
+          return false;
+        }
+      }
+
+      async function handleFieldChange(form, changedPrefix, changedName, fetchImpl) {
+        var byScope = new Map();
+        fieldWrappers(form).forEach(function (w) {
+          var dep = parseDep(w);
+          if (!dep || !dep.forward || !dep.forward.length) return;
+          var p = w.dataset.fieldPrefix || "";
+          if (!byScope.has(p)) byScope.set(p, []);
+          byScope.get(p).push({ name: w.dataset.field, wrapper: w, dep: dep });
+        });
+
+        var scopeChanged = new Set([changedName]);
+        var parentChanged = changedPrefix === "" ? scopeChanged : new Set();
+
+        async function runScope(prefix, activeChanged, activeParentChanged) {
+          var items = byScope.get(prefix);
+          if (!items || !items.length) return;
+          var ordered = topoSort(items);
+          for (var i = 0; i < ordered.length; i++) {
+            var item = ordered[i];
+            var triggered = (item.dep.forward || []).some(function (fwd) {
+              return fwd.parent
+                ? activeParentChanged.has(fwd.source)
+                : activeChanged.has(fwd.source);
+            });
+            if (!triggered) continue;
+            var changed = await refreshField(form, item.wrapper, item.dep, fetchImpl);
+            if (changed) activeChanged.add(item.name);
+          }
+        }
+
+        await runScope(changedPrefix, scopeChanged, parentChanged);
+        if (changedPrefix === "") {
+          var scopes = Array.from(byScope.keys()).filter(function (p) { return p !== ""; });
+          for (var j = 0; j < scopes.length; j++) {
+            await runScope(scopes[j], new Set(), parentChanged);
+          }
+        }
+      }
+
+      return {
+        parseDep: parseDep,
+        readFieldValue: readFieldValue,
+        buildForwardPayload: buildForwardPayload,
+        collectParentValues: collectParentValues,
+        handleFieldChange: handleFieldChange,
+      };
+    })();
+    document.addEventListener("change", function (evt) {
+      var target = evt.target;
+      if (!target || !target.closest) return;
+      if (target.matches && target.matches('input[role="combobox"][name="q"]')) return;
+      var form = target.closest("[data-model-form], [data-action-form], [data-dependent-form]");
+      if (!form) return;
+      var wrapper = target.closest("[data-field]");
+      if (!wrapper || !form.contains(wrapper)) return;
+      window.hxadminDependencies.handleFieldChange(
+        form,
+        wrapper.dataset.fieldPrefix || "",
+        wrapper.dataset.field
+      );
+    });
     document.addEventListener("htmx:config:request", function (evt) {
       var ctx = evt.detail.ctx;
-      if (!ctx.sourceElement || ctx.sourceElement.id !== "list-filters" || ctx.request.method !== "GET") return;
+      if (!ctx.sourceElement || ctx.request.method !== "GET") return;
       var body = ctx.request.body;
-      Array.from(body.keys()).forEach(function (key) {
-        if (body.getAll(key).every(function (v) { return v === ""; })) body.delete(key);
-      });
+      if (ctx.sourceElement.id === "list-filters") {
+        Array.from(body.keys()).forEach(function (key) {
+          if (body.getAll(key).every(function (v) { return v === ""; })) body.delete(key);
+        });
+        return;
+      }
+      if (ctx.sourceElement.matches && ctx.sourceElement.matches('input[role="combobox"]')) {
+        var wrapper = ctx.sourceElement.closest("[data-field-dep]");
+        var form = ctx.sourceElement.closest("[data-model-form], [data-action-form], [data-dependent-form]");
+        if (wrapper && form) {
+          var dep = window.hxadminDependencies.parseDep(wrapper);
+          if (dep) {
+            var payload = window.hxadminDependencies.buildForwardPayload(form, wrapper, dep);
+            if (payload.forward) body.set("forward", JSON.stringify(payload.forward));
+            if (payload.parentForward) body.set("parent_forward", JSON.stringify(payload.parentForward));
+          }
+        }
+        return;
+      }
+      if (ctx.sourceElement.matches && ctx.sourceElement.matches("[data-inline-parent-forward]")) {
+        var parentForm = ctx.sourceElement.closest("[data-model-form]");
+        if (parentForm) {
+          var pvals = window.hxadminDependencies.collectParentValues(parentForm);
+          body.set("parent_forward", JSON.stringify(pvals));
+        }
+      }
     });
     document.addEventListener("htmx:confirm", function (evt) {
       evt.preventDefault();

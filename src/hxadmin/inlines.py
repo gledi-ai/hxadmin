@@ -68,6 +68,9 @@ class InlineRow:
     editable: bool = True
     active: bool = False
     errors: FormErrors = field(default_factory=FormErrors)
+    dynamic_choices: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    dep_configs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    searchable_chips: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -83,6 +86,8 @@ class InlineGroup:
     readonly: bool = False
     rows: list[InlineRow] = field(default_factory=list)
     truncated: bool = False
+    parent_view: ModelView[Any] | None = None
+    parent_pk: str | None = None
 
     @property
     def prefix(self) -> str:
@@ -141,6 +146,8 @@ def inline_group(
         can_edit,
         request,
         readonly,
+        parent_view=view,
+        parent_pk=view.pk_of(parent) if parent is not None else None,
     )
 
 

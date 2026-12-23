@@ -1152,3 +1152,12 @@ msgstr "Effet incertain sur la relation"
 
 msgid "Uncertain relationship effects"
 msgstr "Effets incertains sur les relations"
+
+msgid "Another field depends on this value; edit the full record instead."
+msgstr ""
+"Un autre champ dépend de cette valeur ; modifiez plutôt l’enregistrement "
+"complet."
+
+#, python-format
+msgid "Search %(field)s…"
+msgstr "Rechercher %(field)s…"

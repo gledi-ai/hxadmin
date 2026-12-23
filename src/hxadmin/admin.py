@@ -30,6 +30,7 @@ from hxadmin.audit import AuditLog
 from hxadmin.components import date_format, date_picker_locales, display_value, html_attrs, pick
 from hxadmin.dashboard import Dashboard
 from hxadmin.deps import AuthDependency, ConnectionDependency, Database, SessionDependency
+from hxadmin.field_choices import choice_key, is_searchable_choice, lookup_url_for
 from hxadmin.fields import default_widget, field_widget, field_width
 from hxadmin.i18n import (
     SUPPORTED_LOCALES,
@@ -192,6 +193,9 @@ class HxAdmin:
         env_globals["default_widget"] = default_widget
         env_globals["field_widget"] = field_widget
         env_globals["field_width"] = field_width
+        env_globals["hx_choice_key"] = choice_key
+        env_globals["hx_lookup_url"] = lookup_url_for
+        env_globals["hx_is_searchable_choice"] = is_searchable_choice
         env_globals["lucide_icon"] = icon
         env_globals["hx_attrs"] = html_attrs
         env_globals["hx_pick"] = pick
@@ -557,7 +561,7 @@ class HxAdmin:
         if (
             getattr(request.state, "hxadmin_report", False)
             or full_context.get("saved_views") is not None
-            or any(view.field_permissions for view in self.views.values())
+            or any(view.field_permissions or view.field_choices for view in self.views.values())
         ):
             response.headers["Cache-Control"] = "private, no-store"
         if consume:

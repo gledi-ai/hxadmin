@@ -8,7 +8,7 @@ from functools import partial
 from hmac import compare_digest
 from itertools import batched
 from tempfile import TemporaryFile
-from typing import TYPE_CHECKING, Annotated, Any, TextIO, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TextIO, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from anyio import CancelScope
@@ -43,6 +43,20 @@ from hxadmin.concurrency import (
 from hxadmin.deletion import DeletionImpact, deletion_impact
 from hxadmin.deps import Database
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
+from hxadmin.field_choices import (
+    ChoiceContext,
+    FieldChoices,
+    ForwardField,
+    RelationChoices,
+    build_forwarded_for_spec,
+    parse_forward_param,
+    render_choice_context,
+    resolve_field_choices,
+    resolve_forwarded_values,
+    resolve_searchable_labels,
+    scoped_relation_query,
+    search_field_choices,
+)
 from hxadmin.fields import (
     ExtraField,
     Field,
@@ -56,6 +70,7 @@ from hxadmin.forms import (
     FormError,
     FormErrors,
     PreparedValues,
+    _relation_value,
     apply,
     build_schema,
     form_relations,
@@ -63,6 +78,7 @@ from hxadmin.forms import (
     parse_form,
     prepare_values,
     relabel,
+    relation_scope,
     resolve_relation,
     validate,
 )
@@ -92,7 +108,7 @@ from hxadmin.inlines import (
 )
 from hxadmin.list_presets import preset_query
 from hxadmin.nav import build_dashboard, build_nav
-from hxadmin.pk import INT64_MAX, pk_string_for
+from hxadmin.pk import INT64_MAX, fetch_by_pks, pk_string_for
 from hxadmin.query import (
     ListParams,
     apply_search,
@@ -130,6 +146,8 @@ BULK_BATCH_SIZE = 100
 @dataclass(frozen=True, slots=True)
 class _RelatedCreate:
     parent: Any
+    parent_view: ModelView[Any]
+    parent_pk: str
     relationship: RelationshipProperty[Any]
     list_url: str
     parent_url: str
@@ -528,16 +546,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             raise TypeError(f"expected ActionResult, got {type(result).__name__}")
         return result
 
-    def _render_action_form(
+    async def _render_action_form(
         request: Request,
+        session: Database,
         view: ModelView[Any],
         declared: Action,
         data: FormData | QueryParams,
         back: str,
         detail_pk: str | None,
+        target: Any,
         values: Mapping[str, Any],
         errors: FormErrors,
         matching_count: int | None,
+        *,
+        action_record_pk: str | None = None,
+        relation_scopes: Mapping[str, Select[Any]] | None = None,
     ) -> Response:
         hidden = [("_from", "detail" if detail_pk is not None else "list")]
         if matching_count is not None:
@@ -545,6 +568,30 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         elif declared.bulk:
             pks = dict.fromkeys(pk for pk in data.getlist("pks") if isinstance(pk, str))
             hidden.extend(("pks", pk) for pk in pks)
+        record = None if declared.bulk else target
+        if action_record_pk is None and record is not None:
+            action_record_pk = view.pk_of(record)
+        shown: dict[str, Any] = dict(values)
+        if isinstance(session, AsyncSession) and any(
+            isinstance(f, RelationField) for f in declared.fields
+        ):
+            shown = await relabel(
+                admin, request, session, declared.fields, values, relation_scopes=relation_scopes
+            )
+        rendered = await render_choice_context(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="action",
+            fields=declared.fields,
+            specs=declared.field_choices,
+            order=declared.choice_order,
+            values=shown,
+            record=record,
+            action_name=declared.name,
+            record_pk=action_record_pk,
+        )
         htmx = _is_htmx(request)
         response = admin.render(
             request,
@@ -558,11 +605,19 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "action_target": "#detail" if detail_pk is not None else "#list",
                 "back_url": back,
                 "matching_count": matching_count,
-                "values": values,
+                "values": shown,
                 "errors": errors,
+                "action_name": declared.name,
+                "action_record_pk": action_record_pk,
+                "field_choices_specs": declared.field_choices,
+                "dynamic_choices": rendered.choices,
+                "dep_configs": rendered.dependencies,
+                "searchable_chips": rendered.chips,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if errors else status.HTTP_200_OK,
         )
+        if declared.field_choices or any(isinstance(f, RelationField) for f in declared.fields):
+            response.headers["Cache-Control"] = "private, no-store"
         if htmx:
             response.headers["HX-Retarget"] = "#action-dialog"
         return response
@@ -594,24 +649,78 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             )
         raw: dict[str, Any] = {}
         values: dict[str, Any] = {}
+        action_rel_scopes: dict[str, Select[Any]] = {}
+        action_record_pk = None if declared.bulk else view.pk_of(target)
         if declared.fields:
             if data.get("_action_form") == "1":
-                return _render_action_form(
+                return await _render_action_form(
                     request,
+                    session,
                     view,
                     declared,
                     data,
                     back,
                     detail_pk,
+                    target,
                     raw,
                     FormErrors(),
                     matching_count,
+                    action_record_pk=action_record_pk,
                 )
             raw = parse_form(declared.fields, cast(FormData, data), created=True, prefix="action.")
             values, errors = validate(view._action_schemas[declared.name], raw)
+            if not errors and declared.field_choices:
+                resolved_action = await resolve_forwarded_values(
+                    admin,
+                    request,
+                    session,
+                    view=view,
+                    operation="action",
+                    fields=declared.fields,
+                    specs=declared.field_choices,
+                    order=declared.choice_order,
+                    record=None if declared.bulk else target,
+                    submitted=values,
+                    validate_submitted=True,
+                )
+                action_rel_scopes = resolved_action.relation_scopes
+                errors = resolved_action.errors
+            if not errors and isinstance(session, AsyncSession):
+                resolved_values = dict(values)
+                rel_errors: dict[str, str] = {}
+                for field in declared.fields:
+                    if not isinstance(field, RelationField) or field.name not in values:
+                        continue
+                    try:
+                        stmt = (
+                            action_rel_scopes[field.name]
+                            if field.name in action_rel_scopes
+                            else relation_scope(admin, request, field)
+                        )
+                        resolved_values[field.name] = await _relation_value(
+                            session, stmt, field, values[field.name]
+                        )
+                    except LookupError:
+                        rel_errors[field.name] = _("Unknown selection.")
+                if rel_errors:
+                    errors = FormErrors(rel_errors)
+                else:
+                    values = resolved_values
             if errors:
-                return _render_action_form(
-                    request, view, declared, data, back, detail_pk, raw, errors, matching_count
+                return await _render_action_form(
+                    request,
+                    session,
+                    view,
+                    declared,
+                    data,
+                    back,
+                    detail_pk,
+                    target,
+                    raw,
+                    errors,
+                    matching_count,
+                    action_record_pk=action_record_pk,
+                    relation_scopes=action_rel_scopes,
                 )
         try:
             result = await _invoke_action(request, session, view, declared, target, values)
@@ -622,16 +731,26 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         except Exception as exc:
             await _rollback(request, session)
             if declared.fields and isinstance(exc, FormError):
-                return _render_action_form(
+                if (
+                    not declared.bulk
+                    and isinstance(session, AsyncSession)
+                    and declared.field_choices
+                ):
+                    await session.refresh(target)
+                return await _render_action_form(
                     request,
+                    session,
                     view,
                     declared,
                     data,
                     back,
                     detail_pk,
+                    target,
                     raw,
                     _save_errors(exc, declared.fields),
                     matching_count,
+                    action_record_pk=action_record_pk,
+                    relation_scopes=action_rel_scopes,
                 )
             logger.exception("Action %r on %r failed", declared.name, view.identity)
             failed = Toast(_("%(action)s failed.", action=declared.label), "error")
@@ -897,6 +1016,43 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             return obj, True
         return obj, False
 
+    async def _populate_inline_choices(
+        request: Request,
+        session: Database,
+        parent_view: ModelView[Any],
+        parent_obj: Any | None,
+        parent_values: Mapping[str, Any],
+        inlines: Sequence[InlineGroup],
+    ) -> None:
+        parent_pk = None if parent_obj is None else parent_view.pk_of(parent_obj)
+        for group in inlines:
+            if not group.view.field_choices:
+                continue
+            parent = WriteParent(group.name, parent_obj, parent_values)
+            for row in group.rows:
+                if not row.editable or not row.fields:
+                    continue
+                rendered_row = await render_choice_context(
+                    admin,
+                    request,
+                    session,
+                    view=group.view,
+                    operation="create" if row.pk is None else "edit",
+                    fields=row.fields,
+                    specs=group.view.field_choices,
+                    order=group.view._choice_order,
+                    values=row.values,
+                    record=row.obj,
+                    parent=parent,
+                    parent_view=parent_view,
+                    parent_pk=parent_pk,
+                    parent_rel=group.name,
+                    record_pk=row.pk,
+                )
+                row.dynamic_choices = rendered_row.choices
+                row.dep_configs = rendered_row.dependencies
+                row.searchable_chips = rendered_row.chips
+
     def _render_form(
         request: Request,
         view: ModelView[Any],
@@ -911,6 +1067,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         status_code: int = status.HTTP_200_OK,
         baseline: str | None = None,
         current_values: Sequence[tuple[str, Any]] = (),
+        dynamic_choices: Mapping[str, tuple[tuple[str, str], ...]] = {},
+        dep_configs: Mapping[str, dict[str, Any]] = {},
+        searchable_chips: Mapping[str, list[tuple[str, str]]] = {},
     ) -> HTMLResponse:
         list_url = admin.url(request, f"/{view.identity}/")
         preserved_list = _list_return_url(request, list_url)
@@ -961,6 +1120,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     if related_create is not None and related_create.inline
                     else None
                 ),
+                "field_choices_specs": view.field_choices,
+                "dynamic_choices": dynamic_choices,
+                "dep_configs": dep_configs,
+                "searchable_chips": searchable_chips,
+                "parent_view": related_create.parent_view if related_create is not None else None,
+                "parent_pk": related_create.parent_pk if related_create is not None else None,
+                "parent_rel": (
+                    related_create.relationship.key if related_create is not None else None
+                ),
+                "has_parent_forward": any(group.view._has_parent_forward for group in inlines),
             },
             status_code=status_code,
         )
@@ -1068,6 +1237,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 conflict = conflict or not baseline_matches(form, baseline)
             raw = parse_form(fields, form, created=created)
             values, errors = validate(schema, raw)
+            if not conflict and not errors and view.field_choices:
+                resolved_table = await resolve_forwarded_values(
+                    admin,
+                    request,
+                    connection,
+                    view=view,
+                    operation="create" if created else "edit",
+                    fields=fields,
+                    specs=view.field_choices,
+                    order=view._choice_order,
+                    record=None if created else obj,
+                    submitted=values,
+                    validate_submitted=True,
+                )
+                errors = resolved_table.errors
             if not conflict and not errors:
                 files = FileChanges()
                 committed = False
@@ -1138,6 +1322,19 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             if isinstance(field, FileField):
                 removal = f"_hx_remove.{field.name}"
                 shown[removal] = form.get(removal) == "on"
+        rendered_table = await render_choice_context(
+            admin,
+            request,
+            connection,
+            view=view,
+            operation="create" if created else "edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            values=shown,
+            record=None if created else obj,
+            record_pk=None if created else pk,
+        )
         return _render_form(
             request,
             view,
@@ -1151,6 +1348,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             status_code=status.HTTP_409_CONFLICT
             if conflict
             else status.HTTP_422_UNPROCESSABLE_CONTENT,
+            dynamic_choices=rendered_table.choices,
+            dep_configs=rendered_table.dependencies,
+            searchable_chips=rendered_table.chips,
         )
 
     async def _run_save_hooks(
@@ -1182,10 +1382,18 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         form: FormData | None = None,
         prefix: str = "",
         parent: WriteParent | None = None,
+        relation_scopes: Mapping[str, Select[Any]] | None = None,
     ) -> _PreparedWrite:
         try:
             assignments = await prepare_values(
-                admin, request, session, view, values, fields, obj=obj
+                admin,
+                request,
+                session,
+                view,
+                values,
+                fields,
+                obj=obj,
+                relation_scopes=relation_scopes,
             )
         except LookupError as exc:
             raise FormError(_("Unknown selection."), field=str(exc)) from exc
@@ -1214,6 +1422,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         form: FormData,
         files: FileChanges,
         prepared: _PreparedWrite | None,
+        relation_scopes: Mapping[str, Select[Any]] | None = None,
     ) -> None:
         group, row = change.group, change.row
         view = group.view
@@ -1227,7 +1436,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 before = await session.run_sync(lambda _: snapshot(obj, view.audit_fields))
         if prepared is None:
             try:
-                await apply(admin, request, session, view, obj, change.values, row.fields)
+                await apply(
+                    admin,
+                    request,
+                    session,
+                    view,
+                    obj,
+                    change.values,
+                    row.fields,
+                    relation_scopes=relation_scopes,
+                )
             except LookupError as exc:
                 raise FormError(_("Unknown selection."), field=str(exc)) from exc
         else:
@@ -1308,6 +1526,60 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         changes = parse_inlines(admin, inlines, form) if view.form_inlines else []
         raw = parse_form(fields, form, created=created)
         values, errors = validate(schema, raw)
+        main_rel_scopes: dict[str, Select[Any]] = {}
+        parent_effective: dict[str, Any] = {}
+        related_parent = (
+            WriteParent(related_create.relationship.key, related_create.parent, {})
+            if related_create is not None
+            else None
+        )
+        if not errors and view.field_choices:
+            resolved_main = await resolve_forwarded_values(
+                admin,
+                request,
+                session,
+                view=view,
+                operation="create" if created else "edit",
+                fields=fields,
+                specs=view.field_choices,
+                order=view._choice_order,
+                record=None if created else obj,
+                submitted=values,
+                parent=related_parent,
+                parent_view=related_create.parent_view if related_create is not None else None,
+                validate_submitted=True,
+            )
+            parent_effective = resolved_main.values
+            main_rel_scopes = resolved_main.relation_scopes
+            errors = resolved_main.errors
+        elif not errors:
+            parent_effective = dict(values)
+        inline_rel_scopes: dict[str, dict[str, Select[Any]]] = {}
+        for change in changes:
+            if not change.row.errors and change.group.view.field_choices:
+                inline_parent = WriteParent(
+                    change.group.name,
+                    None if created else obj,
+                    parent_effective if not errors else {},
+                )
+                resolved_inline = await resolve_forwarded_values(
+                    admin,
+                    request,
+                    session,
+                    view=change.group.view,
+                    operation="create" if change.row.pk is None else "edit",
+                    fields=change.row.fields,
+                    specs=change.group.view.field_choices,
+                    order=change.group.view._choice_order,
+                    record=change.row.obj,
+                    submitted=change.values,
+                    parent=inline_parent,
+                    parent_view=view,
+                    validate_submitted=True,
+                )
+                inline_rel_scopes[change.row.marker] = resolved_inline.relation_scopes
+                if resolved_inline.errors:
+                    change.row.errors = resolved_inline.errors
         baseline = None
         record_key = None
         if not created and view.prevent_stale_writes:
@@ -1331,13 +1603,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 prepared_inlines: dict[str, _PreparedWrite] = {}
                 if _has_write_policy(view) or any(_has_write_policy(c.group.view) for c in changes):
                     existing = None if created else obj
-                    parent = (
-                        WriteParent(related_create.relationship.key, related_create.parent, {})
-                        if related_create is not None
-                        else None
-                    )
+                    parent = related_parent
                     prepared = await _prepare_write(
-                        request, session, view, existing, values, fields, form=form, parent=parent
+                        request,
+                        session,
+                        view,
+                        existing,
+                        values,
+                        fields,
+                        form=form,
+                        parent=parent,
+                        relation_scopes=main_rel_scopes,
                     )
                     for change in changes:
                         current_change = change
@@ -1354,13 +1630,23 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             parent=WriteParent(
                                 change.group.name, existing, prepared.assignments.values
                             ),
+                            relation_scopes=inline_rel_scopes.get(row.marker),
                         )
                     current_change = None
                     prepared.assignments.apply(obj)
                     await files.apply_prepared(session, obj, prepared.files, created=created)
                 else:
                     try:
-                        await apply(admin, request, session, view, obj, values, fields)
+                        await apply(
+                            admin,
+                            request,
+                            session,
+                            view,
+                            obj,
+                            values,
+                            fields,
+                            relation_scopes=main_rel_scopes,
+                        )
                     except LookupError as exc:
                         raise FormError(_("Unknown selection."), field=str(exc)) from exc
                     await files.apply(session, obj, fields, form, created=created)
@@ -1399,6 +1685,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             form,
                             files,
                             prepared_inlines.get(change.row.marker),
+                            relation_scopes=inline_rel_scopes.get(change.row.marker),
                         )
                 current_change = None
                 pk = view.pk_of(obj)
@@ -1431,6 +1718,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 await _rollback(request, session)
                 if not created:
                     await session.refresh(obj)
+                if related_create is not None and view.field_choices:
+                    await session.refresh(related_create.parent)
                 if current_change is None:
                     errors = _save_errors(exc, fields)
                 else:
@@ -1466,7 +1755,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             request, original_fields, created=created, obj=None if created else obj
         )
         raw = {f.name: raw[f.name] for f in fields if not f.readonly and f.name in raw}
-        shown = await relabel(admin, request, session, [f for f in fields if not f.readonly], raw)
+        shown = await relabel(
+            admin,
+            request,
+            session,
+            [f for f in fields if not f.readonly],
+            raw,
+            relation_scopes=main_rel_scopes,
+        )
         readonly_fields = [f for f in fields if f.readonly]
         shown.update(
             await session.run_sync(
@@ -1487,13 +1783,38 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             row = change.row
             row.values.update(
                 await relabel(
-                    admin, request, session, [f for f in row.fields if not f.readonly], change.raw
+                    admin,
+                    request,
+                    session,
+                    [f for f in row.fields if not f.readonly],
+                    change.raw,
+                    relation_scopes=inline_rel_scopes.get(row.marker),
                 )
             )
             for field in row.fields:
                 if isinstance(field, FileField):
                     removal = f"_hx_remove.{field.name}"
                     row.values[removal] = form.get(f"{row.marker}.{removal}") == "on"
+        rendered_main = await render_choice_context(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="create" if created else "edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            values=shown,
+            record=None if created else obj,
+            parent=related_parent,
+            parent_view=related_create.parent_view if related_create is not None else None,
+            parent_pk=related_create.parent_pk if related_create is not None else None,
+            parent_rel=related_create.relationship.key if related_create is not None else None,
+            record_pk=None if created else view.pk_of(obj),
+        )
+        await _populate_inline_choices(
+            request, session, view, None if created else obj, shown, inlines
+        )
         current_values: list[tuple[str, Any]] = []
         if conflict:
             errors = FormErrors(errors.fields, form=_edit_conflict_message())
@@ -1533,18 +1854,46 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             else status.HTTP_422_UNPROCESSABLE_CONTENT,
             baseline=baseline,
             current_values=current_values,
+            dynamic_choices=rendered_main.choices,
+            dep_configs=rendered_main.dependencies,
+            searchable_chips=rendered_main.chips,
         )
 
     @router.get("/{identity}/new", name="create", response_class=HTMLResponse)
-    async def create_form(request: Request, identity: str) -> HTMLResponse:
+    async def create_form(
+        request: Request,
+        identity: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> HTMLResponse:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "create"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         fields = view._form_fields_for(request, view.writable_fields, created=True)
         values = initial_values(admin, view, None, fields, request=request)
         inlines = inline_groups(admin, request, view, created=True)
+        rendered_create = await render_choice_context(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="create",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            values=values,
+        )
         return _render_form(
-            request, view, None, fields, values, FormErrors(), created=True, inlines=inlines
+            request,
+            view,
+            None,
+            fields,
+            values,
+            FormErrors(),
+            created=True,
+            inlines=inlines,
+            dynamic_choices=rendered_create.choices,
+            dep_configs=rendered_create.dependencies,
+            searchable_chips=rendered_create.chips,
         )
 
     @router.post("/{identity}/new")
@@ -1654,6 +2003,23 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             for field in submitted_fields
                             if field.name in row.values
                         }
+                        if view.field_choices:
+                            resolved_csv = await resolve_forwarded_values(
+                                admin,
+                                request,
+                                session,
+                                view=view,
+                                operation="import",
+                                fields=submitted_fields,
+                                specs=view.field_choices,
+                                order=view._choice_order,
+                                record=obj,
+                                submitted=values,
+                                validate_submitted=True,
+                            )
+                            if resolved_csv.errors:
+                                fname, msg = next(iter(resolved_csv.errors.fields.items()))
+                                raise FormError(msg, field=fname)
                         try:
                             await _write_table(
                                 request, session, cast(TableView[Any], view), obj, values
@@ -1675,14 +2041,48 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     check_import_access(
                         request, view, obj if update else None, columns, update=update
                     )
+                    import_rel_scopes: dict[str, Select[Any]] | None = None
+                    if view.field_choices:
+                        resolved_orm_csv = await resolve_forwarded_values(
+                            admin,
+                            request,
+                            session,
+                            view=view,
+                            operation="import",
+                            fields=submitted_fields,
+                            specs=view.field_choices,
+                            order=view._choice_order,
+                            record=obj if update else None,
+                            submitted=row.values,
+                            validate_submitted=True,
+                        )
+                        import_rel_scopes = resolved_orm_csv.relation_scopes
+                        if resolved_orm_csv.errors:
+                            fname, msg = next(iter(resolved_orm_csv.errors.fields.items()))
+                            raise FormError(msg, field=fname)
                     if use_policy:
                         prepared = await _prepare_write(
-                            request, session, view, obj if update else None, row.values, fields
+                            request,
+                            session,
+                            view,
+                            obj if update else None,
+                            row.values,
+                            fields,
+                            relation_scopes=import_rel_scopes,
                         )
                         prepared.assignments.apply(obj)
                     else:
                         try:
-                            await apply(admin, request, session, view, obj, row.values, fields)
+                            await apply(
+                                admin,
+                                request,
+                                session,
+                                view,
+                                obj,
+                                row.values,
+                                fields,
+                                relation_scopes=import_rel_scopes,
+                            )
                         except LookupError as exc:
                             raise FormError(_("Unknown selection."), field=str(exc)) from exc
                     if not update:
@@ -1766,6 +2166,24 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     check_import_access(request, view, None, columns, update=False)
                 except FormError as exc:
                     row.errors = _save_errors(exc, submitted_fields)
+            preview_rel_scopes: dict[str, Select[Any]] | None = None
+            if not row.errors and view.field_choices:
+                resolved_preview = await resolve_forwarded_values(
+                    admin,
+                    request,
+                    session,
+                    view=view,
+                    operation="import",
+                    fields=submitted_fields,
+                    specs=view.field_choices,
+                    order=view._choice_order,
+                    record=obj,
+                    submitted=row.values,
+                    validate_submitted=True,
+                )
+                preview_rel_scopes = resolved_preview.relation_scopes
+                if resolved_preview.errors:
+                    row.errors = resolved_preview.errors
             prepared_for_policy = use_policy and not row.errors
             if prepared_for_policy:
                 try:
@@ -1784,17 +2202,37 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                             ),
                         )
                     else:
-                        await _prepare_write(request, session, view, obj, row.values, fields)
+                        await _prepare_write(
+                            request,
+                            session,
+                            view,
+                            obj,
+                            row.values,
+                            fields,
+                            relation_scopes=preview_rel_scopes,
+                        )
                 except FormError as exc:
                     row.errors = _save_errors(exc, submitted_fields)
             if isinstance(session, AsyncConnection):
                 continue
             for field in relations:
-                if not prepared_for_policy and field.name in row.values:
+                if (
+                    not prepared_for_policy
+                    and field.name in row.values
+                    and field.name not in row.errors.fields
+                ):
                     try:
-                        await resolve_relation(
-                            admin, request, session, field, row.values[field.name]
-                        )
+                        if preview_rel_scopes is not None and field.name in preview_rel_scopes:
+                            await _relation_value(
+                                session,
+                                preview_rel_scopes[field.name],
+                                field,
+                                row.values[field.name],
+                            )
+                        else:
+                            await resolve_relation(
+                                admin, request, session, field, row.values[field.name]
+                            )
                     except LookupError:
                         row.errors.fields[field.name] = "Unknown selection."
                 current = row.current.get(field.name)
@@ -1930,6 +2368,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         fields = related_form_fields(target.writable_fields, relationship)
         context = _RelatedCreate(
             parent,
+            view,
+            pk,
             relationship,
             admin.url(request, f"/{identity}/_related/{pk}/{rel}"),
             admin.url(request, f"/{identity}/{pk}?{urlencode({'tab': rel})}"),
@@ -1940,6 +2380,21 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if request.method == "GET":
             fields = target._form_fields_for(request, fields, created=True)
             values = initial_values(admin, target, None, fields, request=request)
+            rendered_rel = await render_choice_context(
+                admin,
+                request,
+                session,
+                view=target,
+                operation="create",
+                fields=fields,
+                specs=target.field_choices,
+                order=target._choice_order,
+                values=values,
+                parent=WriteParent(rel, parent, {}),
+                parent_view=view,
+                parent_pk=pk,
+                parent_rel=rel,
+            )
             return _render_form(
                 request,
                 target,
@@ -1949,6 +2404,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 FormErrors(),
                 created=True,
                 related_create=context,
+                dynamic_choices=rendered_rel.choices,
+                dep_configs=rendered_rel.dependencies,
+                searchable_chips=rendered_rel.chips,
             )
         return await _save(
             request,
@@ -1988,10 +2446,37 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             )
         ):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        row = group.new_row(admin)
+        if group.view.field_choices:
+            try:
+                parent_raw_forwarded = parse_forward_param(
+                    request.query_params.get("parent_forward")
+                )
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+            rendered_inline = await render_choice_context(
+                admin,
+                request,
+                session,
+                view=group.view,
+                operation="create",
+                fields=row.fields,
+                specs=group.view.field_choices,
+                order=group.view._choice_order,
+                values=row.values,
+                parent=WriteParent(rel, parent, {}),
+                parent_view=view,
+                parent_raw_forwarded=parent_raw_forwarded if parent_raw_forwarded else None,
+                parent_pk=group.parent_pk,
+                parent_rel=rel,
+            )
+            row.dynamic_choices = rendered_inline.choices
+            row.dep_configs = rendered_inline.dependencies
+            row.searchable_chips = rendered_inline.chips
         response = admin.render(
             request,
             "hxadmin/form/_inline_row.html",
-            {"group": group, "row": group.new_row(admin), "focus_new": True},
+            {"group": group, "row": row, "focus_new": True},
         )
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -2042,54 +2527,404 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             },
         )
 
-    @router.get("/{identity}/_lookup/{field}", name="lookup", response_class=HTMLResponse)
-    async def lookup(
+    async def _resolve_parent_context(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+    ) -> tuple[
+        WriteParent | None,
+        ModelView[Any] | None,
+        dict[str, Any] | None,
+        RelationshipProperty[Any] | None,
+    ]:
+        parent_identity = request.query_params.get("parent_identity")
+        parent_rel = request.query_params.get("parent_rel")
+        parent_pk = request.query_params.get("parent_pk")
+        raw_parent_fwd = request.query_params.get("parent_forward")
+        if not parent_identity and not parent_rel:
+            return None, None, None, None
+        if not parent_identity or not parent_rel or not isinstance(session, AsyncSession):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST)
+        parent_view = _view(admin, request, parent_identity)
+        in_inlines = parent_rel in parent_view.form_inlines
+        in_related = parent_rel in parent_view.related_create
+        if not (in_inlines or in_related):
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        relationship = inspect(parent_view.model, raiseerr=True).relationships.get(parent_rel)
+        if relationship is None or relationship.mapper.class_ is not view.model:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST)
+        parent_obj = None
+        if parent_pk is not None:
+            if in_inlines and parent_view.allows_operation(request, "edit"):
+                parent_obj = await _object(
+                    request,
+                    session,
+                    parent_view,
+                    parent_pk,
+                    form_relations(parent_view.edit_fields),
+                    record_operation="edit",
+                )
+                if not parent_view._field_editable(request, "edit", parent_rel, parent_obj):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN)
+            elif in_related and parent_view.allows_operation(request, "view"):
+                parent_obj = await _object(request, session, parent_view, parent_pk)
+                if not parent_view._field_visible(
+                    request, "view", parent_rel, parent_obj
+                ) or not parent_view._field_editable(request, "edit", parent_rel, parent_obj):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN)
+            else:
+                raise HTTPException(status.HTTP_403_FORBIDDEN)
+        else:
+            if (
+                not in_inlines
+                or not parent_view.allows_operation(request, "create")
+                or not parent_view._field_editable(request, "create", parent_rel)
+            ):
+                raise HTTPException(status.HTTP_403_FORBIDDEN)
+        try:
+            parent_fwd = parse_forward_param(raw_parent_fwd)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        return (
+            WriteParent(parent_rel, parent_obj, {}),
+            parent_view,
+            parent_fwd if raw_parent_fwd is not None else None,
+            relationship,
+        )
+
+    async def _resolve_field_choice_request(
         request: Request,
         identity: str,
         field: str,
-        session: Annotated[AsyncSession, Depends(admin.current_session)],
-    ) -> HTMLResponse:
+        session: Database,
+        *,
+        require_searchable: bool = False,
+    ) -> tuple[
+        ModelView[Any],
+        FormControl,
+        ChoiceContext[Any],
+        FieldChoices[Any] | RelationChoices[Any] | None,
+    ]:
         view = _view(admin, request, identity)
         if not (view.allows_operation(request, "create") or view.allows_operation(request, "edit")):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        relation = next((f for f in view.writable_fields if f.name == field), None)
-        if not isinstance(relation, RelationField):
+        control = next((f for f in view.writable_fields if f.name == field), None)
+        if control is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        spec = view.field_choices.get(field)
+        if require_searchable:
+            if not isinstance(control, RelationField) and not (
+                isinstance(spec, FieldChoices) and spec.searchable
+            ):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        elif spec is None and not isinstance(control, RelationField):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
         record_pk = request.query_params.get("record_pk")
+        obj = None
         if record_pk is None:
             if (
                 view._field_has_rule(field) and not view.allows_operation(request, "create")
             ) or not view._field_editable(request, "create", field):
                 raise HTTPException(status.HTTP_403_FORBIDDEN)
+            operation: Literal["create", "edit"] = "create"
+            base_fields: Sequence[FormControl] = view.writable_fields
         else:
             if not view.allows_operation(request, "edit"):
                 raise HTTPException(status.HTTP_403_FORBIDDEN)
-            obj = await _object(request, session, view, record_pk, record_operation="edit")
+            obj = await _object(
+                request,
+                session,
+                view,
+                record_pk,
+                form_relations(view.edit_fields) if isinstance(session, AsyncSession) else (),
+                record_operation="edit",
+            )
             if not view._field_editable(request, "edit", field, obj):
                 raise HTTPException(status.HTTP_403_FORBIDDEN)
+            operation = "edit"
+            base_fields = view.edit_fields
+
+        parent, parent_view, parent_fwd, parent_rel_prop = await _resolve_parent_context(
+            request, session, view
+        )
+        if parent_rel_prop is not None:
+            base_fields = related_form_fields(base_fields, parent_rel_prop)
+        active_fields = view._form_fields_for(
+            request, base_fields, created=operation == "create", obj=obj
+        )
+        if not any(f.name == field and not f.readonly for f in active_fields):
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
+
+        try:
+            raw_forward = parse_forward_param(request.query_params.get("forward"))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+
         q = request.query_params.get("q", "").strip()[:200]
-        pk_columns = cast(Mapper[Any], inspect(relation.target)).primary_key
-        target = admin.view_for(relation.target)
-        if target is None:
-            stmt = select(relation.target)
-        else:
-            if not target.is_accessible(request):
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-            stmt = apply_search(
-                target.get_query(request),
-                target,
-                q,
-                relation_scope=partial(admin.relation_scope, request),
+        forwarded: dict[str, Any] = {}
+        if spec is not None:
+            resolved_req = await resolve_forwarded_values(
+                admin,
+                request,
+                session,
+                view=view,
+                operation=operation,
+                fields=active_fields,
+                specs=view.field_choices,
+                order=view._choice_order,
+                record=obj,
+                raw_forwarded=raw_forward,
+                parent=parent,
+                parent_view=parent_view,
+                parent_raw_forwarded=parent_fwd,
+                validate_submitted=False,
             )
-        stmt = stmt.order_by(*pk_columns)
-        if q and (target is None or not target._search_names):
-            rows = await _display_matches(request, session, stmt, q)
+            forwarded = await build_forwarded_for_spec(
+                spec, available=resolved_req.values, parent_values=resolved_req.parent_values
+            )
+        ctx = ChoiceContext(
+            request=request,
+            database=session,
+            operation=operation,
+            record=view._mapped_record(obj) if obj is not None else None,
+            forwarded=forwarded,
+            parent=parent,
+            search=q,
+        )
+        return view, control, ctx, spec
+
+    async def _resolve_action_choice_request(
+        request: Request,
+        identity: str,
+        action_name: str,
+        field: str,
+        session: Database,
+        *,
+        require_searchable: bool = False,
+    ) -> tuple[
+        ModelView[Any],
+        Action,
+        ExtraField | RelationField,
+        ChoiceContext[Any],
+        FieldChoices[Any] | RelationChoices[Any] | None,
+    ]:
+        view = _view(admin, request, identity)
+        declared = view.actions.get(action_name)
+        if declared is None or not declared.fields:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        if not view.is_action_allowed(request, action_name):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        control = next((f for f in declared.fields if f.name == field), None)
+        if control is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        spec = declared.field_choices.get(field)
+        if require_searchable:
+            if not isinstance(control, RelationField) and not (
+                isinstance(spec, FieldChoices) and spec.searchable
+            ):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        elif spec is None and not isinstance(control, RelationField):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        obj = None
+        if not declared.bulk:
+            record_pk = request.query_params.get("record_pk")
+            if record_pk is None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+            obj = await _object(request, session, view, record_pk)
+            if not view._record_action_allowed(request, action_name, obj):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        try:
+            raw_forward = parse_forward_param(request.query_params.get("forward"))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        q = request.query_params.get("q", "").strip()[:200]
+        forwarded: dict[str, Any] = {}
+        if spec is not None:
+            resolved_act_req = await resolve_forwarded_values(
+                admin,
+                request,
+                session,
+                view=view,
+                operation="action",
+                fields=declared.fields,
+                specs=declared.field_choices,
+                order=declared.choice_order,
+                record=obj,
+                raw_forwarded=raw_forward,
+                validate_submitted=False,
+            )
+            forwarded = await build_forwarded_for_spec(
+                spec,
+                available=resolved_act_req.values,
+                parent_values=resolved_act_req.parent_values,
+            )
+        ctx = ChoiceContext(
+            request=request,
+            database=session,
+            operation="action",
+            record=view._mapped_record(obj) if obj is not None else None,
+            forwarded=forwarded,
+            search=q,
+        )
+        return view, declared, control, ctx, spec
+
+    async def _lookup_options_html(
+        request: Request,
+        session: Database,
+        control: FormControl,
+        ctx: ChoiceContext[Any],
+        spec: FieldChoices[Any] | RelationChoices[Any] | None,
+    ) -> HTMLResponse:
+        q = ctx.search
+        if isinstance(control, RelationField):
+            if not isinstance(session, AsyncSession):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            target = admin.view_for(control.target)
+            if target is not None and not target.is_accessible(request):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+            try:
+                stmt = await scoped_relation_query(
+                    admin,
+                    request,
+                    control,
+                    spec if isinstance(spec, RelationChoices) else None,
+                    ctx,
+                )
+            except LookupError:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN) from None
+            pk_columns = cast(Mapper[Any], inspect(control.target)).primary_key
+            if target is not None:
+                stmt = apply_search(
+                    stmt,
+                    target,
+                    q,
+                    relation_scope=partial(admin.relation_scope, request),
+                )
+            stmt = stmt.order_by(*pk_columns)
+            if q and (target is None or not target._search_names):
+                rows = await _display_matches(request, session, stmt, q)
+            else:
+                rows = (await session.scalars(stmt.limit(LOOKUP_LIMIT))).all()
+            options = [
+                (pk_string_for(control.target, row), admin._display_for(row, request))
+                for row in rows
+            ]
+        elif isinstance(spec, FieldChoices) and spec.searchable:
+            options = await search_field_choices(spec, ctx, limit=LOOKUP_LIMIT)
         else:
-            rows = (await session.scalars(stmt.limit(LOOKUP_LIMIT))).all()
-        options = [
-            (pk_string_for(relation.target, row), admin._display_for(row, request)) for row in rows
-        ]
-        return admin.render(request, "hxadmin/form/_options.html", {"options": options, "q": q})
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        response = admin.render(request, "hxadmin/form/_options.html", {"options": options, "q": q})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    async def _field_options_json(
+        request: Request,
+        session: Database,
+        control: FormControl,
+        ctx: ChoiceContext[Any],
+        spec: FieldChoices[Any] | RelationChoices[Any] | None,
+    ) -> JSONResponse:
+        selected = [v for v in request.query_params.getlist("selected") if v != ""]
+        if isinstance(control, RelationField):
+            if not isinstance(session, AsyncSession):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+            target = admin.view_for(control.target)
+            if target is not None and not target.is_accessible(request):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+            try:
+                stmt = await scoped_relation_query(
+                    admin,
+                    request,
+                    control,
+                    spec if isinstance(spec, RelationChoices) else None,
+                    ctx,
+                )
+            except LookupError:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN) from None
+            rows = (
+                await fetch_by_pks(session, control.target, selected, stmt=stmt) if selected else []
+            )
+            valid_selected = [
+                [pk_string_for(control.target, row), admin._display_for(row, request)]
+                for row in rows
+            ]
+            return JSONResponse(
+                {"options": [], "valid_selected": valid_selected},
+                headers={"Cache-Control": "private, no-store"},
+            )
+        if isinstance(spec, FieldChoices):
+            if spec.searchable:
+                valid = await resolve_searchable_labels(spec, ctx, selected)
+                return JSONResponse(
+                    {"options": [], "valid_selected": [[k, label] for k, label in valid]},
+                    headers={"Cache-Control": "private, no-store"},
+                )
+            options = await resolve_field_choices(spec, ctx)
+            allowed = dict(options)
+            valid_selected = [[k, allowed[k]] for k in selected if k in allowed]
+            return JSONResponse(
+                {
+                    "options": [[k, label] for k, label in options],
+                    "valid_selected": valid_selected,
+                },
+                headers={"Cache-Control": "private, no-store"},
+            )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+    @router.get("/{identity}/_lookup/{field}", name="lookup", response_class=HTMLResponse)
+    async def lookup(
+        request: Request,
+        identity: str,
+        field: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> HTMLResponse:
+        _view_obj, control, ctx, spec = await _resolve_field_choice_request(
+            request, identity, field, session, require_searchable=True
+        )
+        return await _lookup_options_html(request, session, control, ctx, spec)
+
+    @router.get("/{identity}/_field-options/{field}", name="field_options")
+    async def field_options(
+        request: Request,
+        identity: str,
+        field: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> JSONResponse:
+        _view_obj, control, ctx, spec = await _resolve_field_choice_request(
+            request, identity, field, session, require_searchable=False
+        )
+        return await _field_options_json(request, session, control, ctx, spec)
+
+    @router.get(
+        "/{identity}/_action-lookup/{action_name}/{field}",
+        name="action_lookup",
+        response_class=HTMLResponse,
+    )
+    async def action_lookup(
+        request: Request,
+        identity: str,
+        action_name: str,
+        field: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> HTMLResponse:
+        _view_obj, _declared, control, ctx, spec = await _resolve_action_choice_request(
+            request, identity, action_name, field, session, require_searchable=True
+        )
+        return await _lookup_options_html(request, session, control, ctx, spec)
+
+    @router.get("/{identity}/_action-options/{action_name}/{field}", name="action_options")
+    async def action_options(
+        request: Request,
+        identity: str,
+        action_name: str,
+        field: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> JSONResponse:
+        _view_obj, _declared, control, ctx, spec = await _resolve_action_choice_request(
+            request, identity, action_name, field, session, require_searchable=False
+        )
+        return await _field_options_json(request, session, control, ctx, spec)
 
     @router.get("/{identity}/_export/{fmt}", name="export")
     async def export(
@@ -2317,6 +3152,20 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             inlines = []
             if view.prevent_stale_writes:
                 baseline = edit_baseline(view, obj, fields)
+        rendered_edit = await render_choice_context(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            values=values,
+            record=obj,
+            record_pk=view.pk_of(obj),
+        )
+        await _populate_inline_choices(request, session, view, obj, values, inlines)
         return _render_form(
             request,
             view,
@@ -2327,6 +3176,9 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             created=False,
             inlines=inlines,
             baseline=baseline,
+            dynamic_choices=rendered_edit.choices,
+            dep_configs=rendered_edit.dependencies,
+            searchable_chips=rendered_edit.chips,
         )
 
     @router.get("/{identity}/{pk}/_file/{name}", name="download_file")
@@ -2418,11 +3270,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         fields = (field,)
         form = FormData()
         conflict = False
+        edit_rels = (
+            form_relations(view.edit_fields)
+            if isinstance(session, AsyncSession) and view.field_choices
+            else ()
+        )
         if request.method == "POST" and view.prevent_stale_writes:
             async with request.form() as form:
-                obj, conflict = await _edit_target(request, session, view, pk)
+                obj, conflict = await _edit_target(request, session, view, pk, edit_rels)
         else:
-            obj = await _object(request, session, view, pk, record_operation="edit")
+            obj = await _object(request, session, view, pk, edit_rels, record_operation="edit")
             if request.method == "POST":
                 async with request.form() as payload:
                     form = payload
@@ -2460,6 +3317,75 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 values, errors = validate(schema, raw)
             else:
                 value, values, errors = "", {}, FormErrors({name: _("This field is required.")})
+            if not conflict and not errors and view.field_choices:
+                if name in view.field_choices:
+                    resolved_cell = await resolve_forwarded_values(
+                        admin,
+                        request,
+                        session,
+                        view=view,
+                        operation="edit",
+                        fields=fields,
+                        specs=view.field_choices,
+                        order=view._choice_order,
+                        record=obj,
+                        submitted=values,
+                        validate_submitted=True,
+                    )
+                    errors = resolved_cell.errors
+                if not errors:
+                    dependents = {
+                        dep_name
+                        for dep_name, dep_spec in view.field_choices.items()
+                        if any(
+                            isinstance(fwd, ForwardField)
+                            and not fwd.from_parent
+                            and fwd.source == name
+                            for fwd in dep_spec.forward_specs
+                        )
+                    }
+                    if dependents:
+                        edit_controls = view._form_fields_for(
+                            request, view.edit_fields, created=False, obj=obj
+                        )
+                        dep_controls = [
+                            f
+                            for f in edit_controls
+                            if not f.readonly and (f.name == name or f.name in dependents)
+                        ]
+                        dep_submitted: dict[str, Any] = dict(values)
+                        for dep_f in dep_controls:
+                            if dep_f.name == name:
+                                continue
+                            cur = await session.run_sync(
+                                lambda _, f=dep_f: initial_values(
+                                    admin, view, obj, (f,), request=request
+                                )[f.name]
+                            )
+                            if cur not in (None, "", []):
+                                dep_submitted[dep_f.name] = cur
+                        resolved_deps = await resolve_forwarded_values(
+                            admin,
+                            request,
+                            session,
+                            view=view,
+                            operation="edit",
+                            fields=dep_controls,
+                            specs=view.field_choices,
+                            order=view._choice_order,
+                            record=obj,
+                            submitted=dep_submitted,
+                            validate_submitted=True,
+                        )
+                        if resolved_deps.errors:
+                            errors = FormErrors(
+                                {
+                                    name: _(
+                                        "Another field depends on this value; "
+                                        "edit the full record instead."
+                                    )
+                                }
+                            )
             if not conflict and not errors:
                 before: Snapshot = {}
                 actor_id = None
@@ -2532,7 +3458,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     return response
 
         if request.method == "POST" and view.field_permissions and (errors or conflict):
-            obj = await _object(request, session, view, pk, record_operation="edit")
+            obj = await _object(request, session, view, pk, edit_rels, record_operation="edit")
             if not view._field_visible(request, "view", name, obj) or not view._field_editable(
                 request, "edit", name, obj
             ):
@@ -2543,12 +3469,29 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             current_value = await session.run_sync(
                 lambda _: initial_values(admin, view, obj, fields, request=request)[name]
             )
+        dynamic_list_choices: tuple[tuple[str, str], ...] | None = None
+        if name in view.field_choices:
+            rendered_list = await render_choice_context(
+                admin,
+                request,
+                session,
+                view=view,
+                operation="edit",
+                fields=fields,
+                specs=view.field_choices,
+                order=view._choice_order,
+                values={name: value},
+                record=obj,
+                record_pk=pk,
+            )
+            dynamic_list_choices = rendered_list.choices.get(name)
         return admin.render(
             request,
             "hxadmin/list/_edit_field.html",
             {
                 "field": field,
                 "value": value,
+                "choices": dynamic_list_choices,
                 "error": errors.form or errors.fields.get(name),
                 "action_url": action_url,
                 "list_url": list_url,

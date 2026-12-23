@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -22,15 +22,18 @@ from demos.audit import upgrade_audit_table
 from demos.tables.auth import DEMO_EMAIL, DEMO_PASSWORD, authenticate, current_user
 from demos.tables.models import ExchangeRate, Product, StockMove, Warehouse
 from demos.tables.seed import seed
-from demos.tables.tables import metadata, products
+from demos.tables.tables import exchange_rates, metadata, products
 from hxadmin import (
     ActionResult,
     BadgeTone,
     Chart,
+    ChoiceContext,
     Dashboard,
     DataTable,
     ExtraField,
     FieldAccess,
+    FieldChoice,
+    FieldChoices,
     FieldOperation,
     FieldPermission,
     HxAdmin,
@@ -304,6 +307,21 @@ core_admin = HxAdmin(
 )
 
 
+async def available_currencies(
+    ctx: ChoiceContext[ProductRecord],
+) -> Sequence[tuple[str, str]]:
+    codes = (
+        (
+            await ctx.database.execute(
+                select(exchange_rates.c.currency).order_by(exchange_rates.c.currency)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [("EUR", "EUR (base)"), *((code, code) for code in codes)]
+
+
 @core_admin.register
 class CoreProductView(TableView[ProductRecord]):
     table = products
@@ -313,10 +331,13 @@ class CoreProductView(TableView[ProductRecord]):
     icon = "package"
     list_columns = ("sku", "name", "price", "currency")
     searchable = ("sku", "name")
-    list_editable = ("price",)
+    list_editable = ("price", "currency")
     field_permissions: ClassVar[Mapping[str, FieldPermission[ProductRecord]]] = {
         "sku": {"edit": FieldAccess.READ_ONLY},
         "price": {"edit": price_access},
+    }
+    field_choices: ClassVar[Mapping[str, FieldChoice[ProductRecord]]] = {
+        "currency": FieldChoices(choices=available_currencies),
     }
     export_formats = ("csv", "xlsx")
     import_columns = ("sku", "name", "price", "currency")

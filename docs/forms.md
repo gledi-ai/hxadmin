@@ -44,6 +44,89 @@ Strings arrive stripped of surrounding whitespace. A non-nullable column without
 
 Each field shows its label (with a red `*` when required), the input, the help text and then the error. The Cancel / Save footer sticks to the bottom of the viewport on long forms; the edit page title carries the row's `#pk`.
 
+## Contextual field choices and dependent pickers
+
+Declare `field_choices` on a `ModelView` or `TableView` to restrict available choices based on the current user, record, parent record, or other form values. Dependent fields refresh automatically in the browser when their controlling fields change, cascade through multi-step dependencies, clear invalidated selections, and enforce allowed choices on the server across generated write paths.
+
+This design adapts [Django Autocomplete Light's field forwarding](https://django-autocomplete-light.readthedocs.io/en/master/tutorial.html#filtering-results-based-on-the-value-of-other-fields-in-the-form) to hxadmin's declarative views, htmx lookups, and server-side validation.
+
+```python
+from collections.abc import Mapping, Sequence
+from typing import ClassVar
+
+from sqlalchemy import Select, false
+from hxadmin import (
+    ChoiceContext,
+    FieldChoice,
+    FieldChoices,
+    ForwardConst,
+    ForwardField,
+    ModelView,
+    RelationChoices,
+)
+from myapp.models import Project, Task, TaskStatus, User
+
+
+def project_members(ctx: ChoiceContext[Task], query: Select[User]) -> Select[User]:
+    project_id = ctx.forwarded.get("project")
+    if project_id is None:
+        return query.where(false())
+    return query.where(User.projects.any(Project.id == int(project_id)))
+
+
+def allowed_priorities(ctx: ChoiceContext[Task]) -> Sequence[tuple[int, str]]:
+    if ctx.forwarded.get("status") == TaskStatus.done.value:
+        return ((1, "1 — High"), (2, "2 — Medium"), (3, "3 — Normal"))
+    return (
+        (1, "1 — High"),
+        (2, "2 — Medium"),
+        (3, "3 — Normal"),
+        (4, "4 — Low"),
+        (5, "5 — Backlog"),
+    )
+
+
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    field_choices: ClassVar[Mapping[str, FieldChoice[Task]]] = {
+        "assignee": RelationChoices(query=project_members, forward=("project",)),
+        "priority": FieldChoices(choices=allowed_priorities, forward=("status",)),
+    }
+```
+
+### Choice specifications
+
+- **`RelationChoices(query, forward=())`** scopes an ORM `RelationField` picker on `ModelView` (and action forms). `query(ctx, base_query)` receives the target view's request-scoped `Select` and returns a narrowed `Select` (sync or `async`). hxadmin always intersects the returned query with `admin.relation_scope(request, target)` so target `get_query` and `is_accessible` restrictions can never be widened.
+- **`FieldChoices(choices, forward=(), searchable=False, resolve=None)`** restricts a scalar `Field` or `ExtraField` on `ModelView`, `TableView`, or an action form. `choices(ctx)` (sync or `async`) returns `(value, label)` pairs or plain strings. By default it renders a `<select>`. Set `searchable=True` to render an asynchronous, searchable combobox backed by `_lookup` (or `_action-lookup`). For large tables with `searchable=True`, pass `resolve(ctx, keys)` returning a `{key: label}` mapping for the still-allowed keys; `choices(ctx)` then receives `ctx.search` for server-side filtering.
+- **`ChoiceContext[T]`** provides:
+  - `request` and `user` (`request.state.hxadmin_user`),
+  - `database` (`AsyncSession` on `ModelView`, `AsyncConnection` on `TableView`),
+  - `operation` (`"create"`, `"edit"`, `"action"`, or `"import"`),
+  - `record` (the persisted record on edit, row actions, list-cell edits, approvals, or CSV updates; `None` on create or bulk actions),
+  - `forwarded` (read-only mapping of controlling values keyed by their forwarded names),
+  - `parent` (`WriteParent` in inline and related-create forms, or `None`),
+  - `search` (search query string during searchable lookups).
+
+### Forwarding controlling fields
+
+Pass a sequence of forward specs to `forward=(...)`:
+
+- A field name string such as `"project"` forwards that field under the same key.
+- `ForwardField(source, key=None, *, from_parent=False)` renames `source` to `key` in `ctx.forwarded`, or reads `source` from the parent form when `from_parent=True` inside an inline editor.
+- `ForwardConst(key, value)` injects a constant value server-side under `key` (never sent by or trusted from the browser), useful when sharing one callback across multiple fields.
+
+Cyclic dependencies are rejected at registration. When a controlling field changes in the browser, hxadmin refreshes its dependents in topological order, clears selections that are no longer valid, and propagates any resulting changes to downstream dependents. In-flight requests for a field are cancelled when a newer change arrives.
+
+### Inline forms, related creation, and permissions
+
+- In inline forms (`form_inlines`) and related creation (`related_create`), a child field forwarding its parent-bound relationship (such as `"project"` on `TaskView` inside `ProjectView`) automatically receives the parent record's key on the server. Use `ForwardField("members", from_parent=True)` to react to unsaved parent form values in inline rows as well.
+- `field_choices` integrates with [`field_permissions`](views.md#permissions-per-field): hidden or read-only dependent fields deny lookup and options requests with 403 and skip choice validation. Non-editable controlling fields (hidden, read-only, excluded, or parent-bound) are always resolved server-side from the persisted record or parent and never trust client-forwarded values.
+- Forwarded relationship keys are verified against their target `get_query` scope before being passed to dependent callbacks.
+- Server-side enforcement applies to model create and edit forms, inline child rows, related creation, [action forms](actions.md#action-forms), [list-cell editing](lists.md#inline-editing), CSV import and update preview/confirmation, change approval requests and decisions, and audit recovery.
+
+Try this in the ORM demo (`make demo`) under **Tasks** (changing **Project** refreshes and validates **Assignee**, and changing **Status** updates **Priority**; **Reassign** uses dependent pickers in an action dialog) and in the Core tables demo (`make demo/tables`) at `/core-admin/` where **Currency** queries `exchange_rates` over `AsyncConnection`.
+
 ## Custom widgets
 
 Use `FormWidget` with `Field` or `ExtraField` to reuse an input template and its server-side rules across model forms. It works with the field types hxadmin already supports. For example, edit a JSON array of tags as comma-separated text.

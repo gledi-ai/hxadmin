@@ -81,21 +81,37 @@ Bulk actions (`bulk=True`) appear in the selection toolbar once rows are checked
 
 ## Action forms
 
-Declare inputs with `fields`, a sequence of `ExtraField` definitions. When the operator chooses the action, hxadmin opens a dialog containing those fields and any `confirm` text. The handler runs on submission and receives the validated values as keyword arguments matching the field names.
+Declare inputs with `fields`, a sequence of `ExtraField` or (on `ModelView`) `RelationField` definitions, and optionally `field_choices` for [contextual choices and dependent pickers](forms.md#contextual-field-choices-and-dependent-pickers). When the operator chooses the action, hxadmin opens a dialog containing those fields and any `confirm` text. The handler runs on submission and receives the validated values as keyword arguments matching the field names (`RelationField` inputs are resolved to ORM instances or lists of instances through the target view's `get_query` and any `RelationChoices` scope).
 
 ```python
 from datetime import date
 
+from sqlalchemy import Select, false
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
-from hxadmin import ActionResult, ExtraField, ModelView, action
-from myapp.models import Task
+from hxadmin import (
+    ActionResult,
+    ChoiceContext,
+    ExtraField,
+    ModelView,
+    RelationChoices,
+    RelationField,
+    action,
+)
+from myapp.models import Project, Task, User
+
+
+def project_members(ctx: ChoiceContext[Task], query: Select[User]) -> Select[User]:
+    project_id = ctx.forwarded.get("project")
+    if project_id is None:
+        return query.where(false())
+    return query.where(User.projects.any(Project.id == int(project_id)))
 
 
 class TaskView(ModelView[Task]):
     model = Task
-    audit_fields = ("due_date",)
+    audit_fields = ("due_date", "assignee_id")
 
     @action(
         "reschedule",
@@ -109,9 +125,34 @@ class TaskView(ModelView[Task]):
     ) -> ActionResult:
         obj.due_date = due_date
         return ActionResult.message(f"Rescheduled to {due_date}.")
+
+    @action(
+        "reassign",
+        icon="user-check",
+        audit=True,
+        fields=(
+            RelationField("project", "Project", Project, required=True),
+            RelationField("assignee", "Assignee", User),
+        ),
+        field_choices={
+            "assignee": RelationChoices(query=project_members, forward=("project",)),
+        },
+    )
+    async def reassign(
+        self,
+        request: Request,
+        session: AsyncSession,
+        obj: Task,
+        *,
+        project: Project,
+        assignee: User | None,
+    ) -> ActionResult:
+        obj.project = project
+        obj.assignee = assignee
+        return ActionResult.message(f"Reassigned to {project.name}.")
 ```
 
-Action fields use the same types, widgets, labels, choice lists, help text, required rules and custom `FormWidget` parsing and validation as [extra form fields](forms.md#form-only-fields). For example, an `int` field produces an `int`, a `decimal` produces a `Decimal`, and a `date` produces a `date`. Optional fields receive `None` when left blank, or `False` for an unchecked checkbox. A required checkbox must be checked. Field names must be unique Python identifiers accepted by the handler. Actions with fields must use `method="POST"`.
+Action fields use the same types, widgets, labels, choice lists, help text, required rules, `field_choices` dependencies, and custom `FormWidget` parsing and validation as [extra form fields](forms.md#form-only-fields). On a row action, `ChoiceContext.record` holds the target record; on a bulk action it is `None`. Action lookup and options routes enforce `is_action_allowed` and `is_record_action_allowed`. For example, an `int` field produces an `int`, a `decimal` produces a `Decimal`, a `date` produces a `date`, and a `RelationField` produces a model instance (or list when `multiple=True`). Optional fields receive `None` when left blank, or `False` for an unchecked checkbox. A required checkbox must be checked. Field names must be unique Python identifiers accepted by the handler. Actions with fields must use `method="POST"`. On `TableView`, use `ExtraField` with `FieldChoices` (including `searchable=True`) instead of `RelationField`.
 
 ### Bulk action forms
 
@@ -127,12 +168,18 @@ class TaskView(ModelView[Task]):
     model = Task
 
     @action(
-        "set_priority", bulk=True, all_matching=True,
+        "set_priority",
+        bulk=True,
+        all_matching=True,
         fields=(ExtraField("priority", "int", required=True),),
     )
     async def set_priority(
-        self, request: Request, session: AsyncSession,
-        batches: AsyncIterator[Sequence[Task]], *, priority: int,
+        self,
+        request: Request,
+        session: AsyncSession,
+        batches: AsyncIterator[Sequence[Task]],
+        *,
+        priority: int,
     ) -> ActionResult:
         if not 1 <= priority <= 5:
             raise FormError("Choose a priority from 1 to 5.", field="priority")

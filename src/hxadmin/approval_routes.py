@@ -18,6 +18,7 @@ from hxadmin.approvals import APPROVAL_PAGE_SIZE, ApprovalDecision, ChangeReques
 from hxadmin.audit import AuditLog, encode_values, guard_commit
 from hxadmin.concurrency import concurrent_write
 from hxadmin.deps import Database
+from hxadmin.field_choices import render_choice_context, resolve_forwarded_values
 from hxadmin.fields import Field
 from hxadmin.forms import (
     FormError,
@@ -171,6 +172,21 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
             reason = submitted.strip() if isinstance(submitted, str) else ""
             validated, errors = validate(schema, raw)
             values.update(raw)
+            if not errors and view.field_choices:
+                resolved = await resolve_forwarded_values(
+                    admin,
+                    request,
+                    session,
+                    view=view,
+                    operation="edit",
+                    fields=fields,
+                    specs=view.field_choices,
+                    order=view._choice_order,
+                    record=obj,
+                    submitted=validated,
+                    validate_submitted=True,
+                )
+                errors = resolved.errors
             if not 1 <= len(reason) <= 1000:
                 errors.fields["_reason"] = _("Enter a reason of up to 1,000 characters.")
             if not errors:
@@ -225,6 +241,19 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                             toast=Toast(_("Change request submitted.")),
                         )
             response_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+        rendered = await render_choice_context(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            values=values,
+            record=obj,
+            record_pk=key,
+        )
         response = admin.render(
             request,
             "hxadmin/approvals/form.html",
@@ -234,9 +263,14 @@ def build_approval_router(admin: "HxAdmin", store: ChangeRequests, audit: AuditL
                 "record_url": admin.url(request, f"/{identity}/{key}"),
                 "fields": fields,
                 "values": values,
+                "file_record_pk": key,
                 "reason": reason,
                 "baseline": token,
                 "errors": errors,
+                "field_choices_specs": view.field_choices,
+                "dynamic_choices": rendered.choices,
+                "dep_configs": rendered.dependencies,
+                "searchable_chips": rendered.chips,
             },
             status_code=response_status,
         )
@@ -427,6 +461,22 @@ async def _apply_request(
     values, errors = validate(build_schema(view._source, fields), proposed)
     if errors or encode_values(values) != proposed:
         raise FormError(_("The proposed values are no longer valid. Submit a new request."))
+    if view.field_choices:
+        resolved = await resolve_forwarded_values(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            record=obj,
+            submitted=values,
+            validate_submitted=True,
+        )
+        if resolved.errors:
+            raise FormError(_("The proposed values are no longer valid. Submit a new request."))
     before = await session.run_sync(lambda _: view._record_snapshot(obj, view.audit_fields))
     if isinstance(session, AsyncConnection):
         table_view = cast(TableView[Any], view)

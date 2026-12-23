@@ -8,7 +8,7 @@
   <h1 class="text-xl font-semibold">{{ heading }}</h1>
   <p class="text-sm text-fg-muted">{{ gettext('The record will be updated after another authorized user approves the request.') }}</p>
 </div>
-<form method="post" class="max-w-[720px] space-y-4">
+<form data-dependent-form method="post" class="max-w-[720px] space-y-4">
   <input type="hidden" name="_baseline" value="{{ baseline }}">
   {% if errors.form %}{{ m.alert(errors.form, 'danger') }}{% endif %}
   <div class="grid grid-cols-1 gap-4 rounded-lg border border-border bg-surface p-4 sm:grid-cols-2">

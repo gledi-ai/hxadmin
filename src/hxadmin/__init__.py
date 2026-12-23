@@ -6,6 +6,16 @@ from hxadmin.advanced_filters import CustomFilter, FilterGroup, FilterRule
 from hxadmin.approvals import define_approval_table
 from hxadmin.audit import define_audit_table
 from hxadmin.dashboard import Chart, Dashboard, DataTable, MetricCard, ReportContext
+from hxadmin.field_choices import (
+    ChoiceContext,
+    ChoiceOperation,
+    FieldChoice,
+    FieldChoices,
+    ForwardConst,
+    ForwardField,
+    ForwardSpec,
+    RelationChoices,
+)
 from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission
 from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
@@ -23,12 +33,16 @@ __all__ = [
     "ActionResult",
     "BadgeTone",
     "Chart",
+    "ChoiceContext",
+    "ChoiceOperation",
     "CustomFilter",
     "Dashboard",
     "DataTable",
     "ExtraField",
     "Field",
     "FieldAccess",
+    "FieldChoice",
+    "FieldChoices",
     "FieldOperation",
     "FieldPermission",
     "FileField",
@@ -42,6 +56,9 @@ __all__ = [
     "FormTab",
     "FormTabs",
     "FormWidget",
+    "ForwardConst",
+    "ForwardField",
+    "ForwardSpec",
     "HxAdmin",
     "ImageField",
     "ListPreset",
@@ -51,6 +68,7 @@ __all__ = [
     "ModelView",
     "Page",
     "RecordOperation",
+    "RelationChoices",
     "RelationField",
     "ReportContext",
     "TableView",

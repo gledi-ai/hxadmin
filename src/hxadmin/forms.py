@@ -75,6 +75,8 @@ _INT_RANGES: tuple[tuple[type[Integer], int], ...] = ((SmallInteger, 15), (BigIn
 
 def _annotation(field: Field | ExtraField) -> Any:
     if field.kind == "enum":
+        if not field.choices:
+            return str
         return cast(Any, Literal)[tuple(value for value, _ in field.choices)]
     return _TYPES[field.kind]
 
@@ -447,6 +449,8 @@ async def _assignments(
     values: Mapping[str, Any],
     fields: Sequence[FormControl],
     obj: Any | None,
+    *,
+    relation_scopes: Mapping[str, Select[Any]] | None = None,
 ) -> AsyncIterator[tuple[Field | RelationField, Any]]:
     columns = cast(Mapper[Any], inspect(view.model)).columns
     for field in fields:
@@ -454,7 +458,10 @@ async def _assignments(
             continue
         value = values[field.name]
         if isinstance(field, RelationField):
-            related = await resolve_relation(admin, request, session, field, value)
+            if relation_scopes is not None and field.name in relation_scopes:
+                related = await _relation_value(session, relation_scopes[field.name], field, value)
+            else:
+                related = await resolve_relation(admin, request, session, field, value)
             await _check_related_write(admin, request, session, view, field, obj, related)
             yield field, related
         elif isinstance(field, Field):
@@ -481,12 +488,15 @@ async def prepare_values(
     fields: Sequence[FormControl],
     *,
     obj: Any | None = None,
+    relation_scopes: Mapping[str, Select[Any]] | None = None,
 ) -> PreparedValues:
     """Resolve assignments without updating a record, and describe the proposal by field name."""
     assignments: list[tuple[str, object]] = []
     proposed: dict[str, object] = {}
     with session.no_autoflush:
-        async for field, value in _assignments(admin, request, session, view, values, fields, obj):
+        async for field, value in _assignments(
+            admin, request, session, view, values, fields, obj, relation_scopes=relation_scopes
+        ):
             assignments.append((field.name, value))
             if isinstance(field, RelationField) and value is not None:
                 if field.multiple:
@@ -510,9 +520,13 @@ async def apply(
     obj: Any,
     values: Mapping[str, Any],
     fields: Sequence[FormControl],
+    *,
+    relation_scopes: Mapping[str, Select[Any]] | None = None,
 ) -> None:
     """Write validated values onto `obj`, resolving relation pk strings through the target view."""
-    prepared = await prepare_values(admin, request, session, view, values, fields, obj=obj)
+    prepared = await prepare_values(
+        admin, request, session, view, values, fields, obj=obj, relation_scopes=relation_scopes
+    )
     prepared.apply(obj)
 
 
@@ -567,6 +581,8 @@ async def relabel(
     session: AsyncSession,
     fields: Sequence[FormControl],
     raw: Mapping[str, Any],
+    *,
+    relation_scopes: Mapping[str, Select[Any]] | None = None,
 ) -> dict[str, Any]:
     """Prepare a failed submission for display, resolving relation labels and omitting passwords."""
     values = dict(raw)
@@ -578,7 +594,11 @@ async def relabel(
         value = raw.get(field_.name)
         pks = [str(v) for v in value] if isinstance(value, list) else [str(value)] if value else []
         try:
-            stmt = relation_scope(admin, request, field_)
+            stmt = (
+                relation_scopes[field_.name]
+                if relation_scopes is not None and field_.name in relation_scopes
+                else relation_scope(admin, request, field_)
+            )
         except LookupError:
             values[field_.name] = []
             continue

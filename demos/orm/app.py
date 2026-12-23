@@ -6,7 +6,7 @@ from typing import Annotated, Any, ClassVar
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
@@ -20,12 +20,15 @@ from hxadmin import (
     ActionResult,
     BadgeTone,
     Chart,
+    ChoiceContext,
     CustomFilter,
     Dashboard,
     DataTable,
     ExtraField,
     Field,
     FieldAccess,
+    FieldChoice,
+    FieldChoices,
     FieldOperation,
     FieldPermission,
     FormError,
@@ -39,6 +42,8 @@ from hxadmin import (
     ModelOperation,
     ModelView,
     Page,
+    RelationChoices,
+    RelationField,
     ReportContext,
     WriteProposal,
     action,
@@ -212,6 +217,45 @@ def priority_access(request: Request, operation: FieldOperation, obj: Task | Non
     return FieldAccess.EDITABLE
 
 
+def project_member_assignees(ctx: ChoiceContext[Task], query: Select[User]) -> Select[User]:
+    project_id = ctx.forwarded.get("project")
+    if project_id is None:
+        return query.where(false())
+    try:
+        pid = int(project_id)
+    except (TypeError, ValueError):
+        return query.where(false())
+    return query.where(User.projects.any(Project.id == pid))
+
+
+def task_status_choices(ctx: ChoiceContext[Task]) -> Sequence[tuple[str, str]]:
+    all_choices = [
+        (TaskStatus.todo.value, "To do"),
+        (TaskStatus.doing.value, "Doing"),
+        (TaskStatus.done.value, "Done"),
+    ]
+    user = ctx.user
+    if user.email != TASK_OPERATOR_EMAIL:
+        return all_choices
+    if ctx.record is not None and (
+        ctx.record.status == TaskStatus.done or ctx.record.assignee_id == user.id
+    ):
+        return all_choices
+    return [choice for choice in all_choices if choice[0] != TaskStatus.done.value]
+
+
+def task_priority_choices(ctx: ChoiceContext[Task]) -> Sequence[tuple[int, str]]:
+    if ctx.forwarded.get("status") == TaskStatus.done.value:
+        return ((1, "1 — High"), (2, "2 — Medium"), (3, "3 — Normal"))
+    return (
+        (1, "1 — High"),
+        (2, "2 — Medium"),
+        (3, "3 — Normal"),
+        (4, "4 — Low"),
+        (5, "5 — Backlog"),
+    )
+
+
 @admin.register
 class UserView(DemoPermissions, ModelView[User]):
     model = User
@@ -259,6 +303,11 @@ class TaskView(DemoPermissions, ModelView[Task]):
         "project": {"edit": assignment_access},
         "assignee": {"edit": assignment_access},
         "priority": {"edit": priority_access},
+    }
+    field_choices: ClassVar[Mapping[str, FieldChoice[Task]]] = {
+        "assignee": RelationChoices(query=project_member_assignees, forward=("project",)),
+        "status": FieldChoices(choices=task_status_choices),
+        "priority": FieldChoices(choices=task_priority_choices, forward=("status",)),
     }
     prevent_stale_writes = True
     form_layout = (
@@ -403,6 +452,33 @@ class TaskView(DemoPermissions, ModelView[Task]):
                 task.priority = priority
             count += len(batch)
         return ActionResult.message(f"Priority set to {priority} for {count} task(s).")
+
+    @action(
+        "reassign",
+        label="Reassign",
+        icon="user-check",
+        audit=True,
+        fields=(
+            RelationField("project", "Project", Project, required=True),
+            RelationField("assignee", "Assignee", User),
+        ),
+        field_choices={
+            "assignee": RelationChoices(query=project_member_assignees, forward=("project",)),
+        },
+    )
+    async def reassign(
+        self,
+        request: Request,
+        session: AsyncSession,
+        obj: Task,
+        *,
+        project: Project,
+        assignee: User | None,
+    ) -> ActionResult:
+        obj.project = project
+        obj.assignee = assignee
+        target_name = assignee.name if assignee is not None else "Unassigned"
+        return ActionResult.message(f"Moved to {project.name} ({target_name}).")
 
 
 admin.add_dashboard(

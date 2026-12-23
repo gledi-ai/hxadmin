@@ -1,5 +1,5 @@
 {% import "hxadmin/_macros.html" as m with context %}
-<form method="post" action="{{ action_url }}" class="space-y-4"{% if modal %} x-ref="actionForm" data-action-form hx-post="{{ action_url }}" hx-target="{{ action_target }}" hx-sync="drop" hx-disable="findAll button"{% endif %}>
+<form data-dependent-form method="post" action="{{ action_url }}" class="space-y-4"{% if modal %} x-ref="actionForm" data-action-form hx-post="{{ action_url }}" hx-target="{{ action_target }}" hx-sync="drop" hx-disable="findAll button"{% endif %}>
   {% for name, value in hidden %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
   {% if matching_count is not none %}
   <p class="text-sm text-fg-muted">{{ gettext('Run %(action)s on all %(count)s matching rows?', action=declared.label, count=matching_count) }}</p>

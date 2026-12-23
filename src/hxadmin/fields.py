@@ -122,12 +122,16 @@ class RelationField:
     name: str
     label: str
     target: type[Any]
-    multiple: bool
+    multiple: bool = False
     fk_columns: tuple[str, ...] = ()
     kind: Literal["relation"] = "relation"
     required: bool = False
     help_text: str | None = None
     readonly: bool = False
+
+    def __post_init__(self) -> None:
+        if self.label == "":
+            object.__setattr__(self, "label", label_for(self.name))
 
 
 @dataclass(frozen=True, slots=True)

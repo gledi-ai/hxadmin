@@ -7,6 +7,13 @@
 {% set is_new = row.pk is none %}
 {% set file_record_pk = row.pk %}
 {% set created = is_new %}
+{% set field_choices_specs = group.view.field_choices %}
+{% set dynamic_choices = row.dynamic_choices %}
+{% set dep_configs = row.dep_configs %}
+{% set searchable_chips = row.searchable_chips %}
+{% set parent_view = group.parent_view %}
+{% set parent_pk = group.parent_pk %}
+{% set parent_rel = group.name %}
 <div x-data="{ editing: {{ row.active|tojson }} }" class="border-t border-border"
      {% if focus_new|default(false) %}x-init="$nextTick(() => Array.from($refs.fields.querySelectorAll('input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)')).find(input => input.getClientRects().length)?.focus())"{% endif %}>
   {% if is_new %}

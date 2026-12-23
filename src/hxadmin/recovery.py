@@ -16,6 +16,7 @@ from starlette.requests import Request
 from hxadmin.audit import AuditLog, Snapshot, encode_values, guard_commit, same_value
 from hxadmin.concurrency import lock_edit_query
 from hxadmin.deps import Database
+from hxadmin.field_choices import resolve_forwarded_values
 from hxadmin.fields import Field, FormWidget, RelationField
 from hxadmin.forms import (
     FormError,
@@ -283,6 +284,26 @@ async def _prepare(
 ) -> tuple[WriteProposal, PreparedValues | None]:
     typed = _typed_values(view, plan.values)
     if isinstance(session, AsyncConnection):
+        if view.field_choices:
+            recovery_fields = [
+                replace(cast(Field, view.fields[name]), readonly=False) for name in typed
+            ]
+            resolved = await resolve_forwarded_values(
+                admin,
+                request,
+                session,
+                view=view,
+                operation="create" if plan.restoring else "edit",
+                fields=recovery_fields,
+                specs=view.field_choices,
+                order=view._choice_order,
+                record=plan.obj,
+                submitted=typed,
+                validate_submitted=True,
+            )
+            if resolved.errors:
+                field_name, message = next(iter(resolved.errors.fields.items()))
+                raise FormError(message, field=field_name)
         return WriteProposal(values=typed, extra={}, files={}), None
     mapper = inspect(view.model, raiseerr=True)
     values = dict(typed)
@@ -326,8 +347,36 @@ async def _prepare(
     for field in fields:
         if isinstance(field, Field) and field.kind == "enum":
             values[field.name] = plan.values[field.name]
+    relation_scopes = None
+    if view.field_choices:
+        resolved = await resolve_forwarded_values(
+            admin,
+            request,
+            session,
+            view=view,
+            operation="create" if plan.restoring else "edit",
+            fields=fields,
+            specs=view.field_choices,
+            order=view._choice_order,
+            record=plan.obj,
+            submitted=values,
+            validate_submitted=True,
+        )
+        relation_scopes = resolved.relation_scopes
+        if resolved.errors:
+            field_name, message = next(iter(resolved.errors.fields.items()))
+            raise FormError(message, field=field_name)
     try:
-        prepared = await prepare_values(admin, request, session, view, values, fields, obj=plan.obj)
+        prepared = await prepare_values(
+            admin,
+            request,
+            session,
+            view,
+            values,
+            fields,
+            obj=plan.obj,
+            relation_scopes=relation_scopes,
+        )
     except LookupError as exc:
         raise FormError(_("Unknown selection."), field=str(exc)) from exc
     return WriteProposal(values=prepared.values, extra={}, files={}), prepared

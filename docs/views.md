@@ -64,10 +64,11 @@ labeled expressions, such as a warehouse name from a join. A newly inserted reco
 be visible through this query for the create to commit.
 
 Table views support generated CRUD, [list-cell editing](lists.md#inline-editing),
-search, sorting, scalar filters, [CSV import](import.md), [export](export.md),
+search, sorting, scalar filters, [contextual field choices](forms.md#contextual-field-choices-and-dependent-pickers)
+(including searchable `FieldChoices` using `ctx.database`), [CSV import](import.md), [export](export.md),
 [file uploads](forms.md#file-and-image-fields), [audit history](audit.md) and
 [approvals](approvals.md). Configure audit and approval tables on the admin using
-the same database as the Core table. ORM relationship widgets, related tabs and
+the same database as the Core table. ORM relationship widgets, `RelationChoices`, related tabs and
 inline collections are configured on `ModelView`.
 
 Display hooks, permission hooks and `validate_write` receive the mapped object.
@@ -91,6 +92,7 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 |---|---|---|
 | `list_columns` | all columns | Columns and relations shown in the list |
 | `field_permissions` | `{}` | [Dynamic access rules](#permissions-per-field) for individual fields |
+| `field_choices` | `{}` | [Contextual choices and dependent pickers](forms.md#contextual-field-choices-and-dependent-pickers) |
 | `list_editable` | `()` | Writable scalar columns [editable from the list page](lists.md#inline-editing) |
 | `list_presets` / `default_list_preset` | `()` / `None` | [Named list presets](lists.md#named-list-presets) and the optional default key |
 | `list_relation_links` | `()` | To-one relationships in `list_columns` that link to their related records |
@@ -316,9 +318,7 @@ def internal_notes_access(
     return FieldAccess.EDITABLE
 
 
-def priority_access(
-    request: Request, operation: FieldOperation, obj: Task | None
-) -> FieldAccess:
+def priority_access(request: Request, operation: FieldOperation, obj: Task | None) -> FieldAccess:
     if obj is not None and obj.status == TaskStatus.done:
         return FieldAccess.READ_ONLY
     return FieldAccess.EDITABLE

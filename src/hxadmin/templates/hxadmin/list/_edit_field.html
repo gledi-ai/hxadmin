@@ -5,12 +5,12 @@
   {% if edit_baseline %}<input type="hidden" name="{{ baseline_input }}" value="{{ edit_baseline }}">{% endif %}
   {% if conflict %}<p class="mb-1 text-xs">{{ gettext('Current saved value: %(value)s', value=current_value|hx_display_value if current_value is not none else '—') }}</p>{% endif %}
   <div class="flex items-center gap-1.5">
-    {% if field.kind in ('enum', 'bool') %}
-    {% set choices = [('true', gettext('Yes')), ('false', gettext('No'))] if field.kind == 'bool' else field.choices %}
-    {% set selected = value|string|lower if value is boolean else value %}
+    {% if field.kind in ('enum', 'bool') or choices is defined and choices is not none %}
+    {% set select_choices = [('true', gettext('Yes')), ('false', gettext('No'))] if field.kind == 'bool' and (choices is not defined or choices is none) else (choices if choices is defined and choices is not none else field.choices) %}
+    {% set selected = hx_choice_key(value) if value is not none else '' %}
     <select name="value" aria-label="{{ field.label }}"{% if error %} aria-invalid="true"{% endif %} autofocus class="{{ control }}">
-      {% if field.nullable %}<option value=""{{ ' selected' if selected is none or selected == '' }}>—</option>{% endif %}
-      {% for key, label in choices %}
+      {% if field.nullable %}<option value=""{{ ' selected' if selected == '' }}>—</option>{% endif %}
+      {% for key, label in select_choices %}
       <option value="{{ key }}"{{ ' selected' if key == selected }}>{{ label }}</option>
       {% endfor %}
     </select>

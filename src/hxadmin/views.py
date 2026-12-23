@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel
 from sqlalchemy import Column, ColumnElement, Select, Table, inspect, select
@@ -14,6 +14,13 @@ from hxadmin.actions import ACTION_ATTR, Action
 from hxadmin.advanced_filters import CustomFilter, validate_custom_filters
 from hxadmin.audit import Snapshot, encode_values
 from hxadmin.export import ExportFormat, check_export_formats
+from hxadmin.field_choices import (
+    FieldChoice,
+    FieldChoices,
+    ForwardField,
+    action_schema,
+    validate_field_choices,
+)
 from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission, FieldRule
 from hxadmin.fields import (
     ExtraField,
@@ -28,7 +35,7 @@ from hxadmin.fields import (
 )
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
-from hxadmin.forms import build_extra_schema, build_schema
+from hxadmin.forms import build_schema
 from hxadmin.list_presets import ListPreset, resolve_list_presets
 from hxadmin.pk import pk_clauses_for, pk_string_for
 
@@ -56,6 +63,7 @@ class ModelView[T]:
     icon: ClassVar[str | None] = None
 
     field_permissions: ClassVar[Mapping[str, FieldPermission[Any]]] = {}
+    field_choices: ClassVar[Mapping[str, FieldChoice[Any]]] = {}
 
     list_columns: ClassVar[tuple[str, ...]] = ()
     list_editable: ClassVar[tuple[str, ...]] = ()
@@ -194,6 +202,25 @@ class ModelView[T]:
             name for name in self.fields if callable(getattr(self, f"format_{name}", None))
         )
         self.writable_fields = self._resolve_form_fields()
+        is_table = isinstance(self._source, Table)
+        self._choice_order = validate_field_choices(
+            owner,
+            self.field_choices,
+            self.writable_fields,
+            self.fields,
+            allow_relations=not is_table,
+            allow_parent_forward=not is_table,
+        )
+        if self.field_choices:
+            self.writable_fields = tuple(
+                replace(f, widget="select")
+                if isinstance(f, (Field, ExtraField))
+                and isinstance(self.field_choices.get(f.name), FieldChoices)
+                and not cast(FieldChoices[Any], self.field_choices[f.name]).searchable
+                and f.widget is None
+                else f
+                for f in self.writable_fields
+            )
         known_fields = {*self.fields, *(f.name for f in self.writable_fields)}
         for name, rule in self.field_permissions.items():
             rules = rule.values() if isinstance(rule, Mapping) else (rule,)
@@ -268,7 +295,9 @@ class ModelView[T]:
         self.restore_fields, self.reversal_fields = self._recovery_fields()
         self.actions, self._action_attrs = self._collect_actions()
         self._action_schemas = {
-            spec.name: build_extra_schema(f"{type(self).__name__}_{spec.name}Form", spec.fields)
+            spec.name: action_schema(
+                f"{type(self).__name__}_{spec.name}Form", spec.fields, spec.field_choices
+            )
             for spec in self.actions.values()
             if spec.fields
         }
@@ -387,6 +416,10 @@ class ModelView[T]:
                 or (field.kind == "bool" and field.nullable)
                 or isinstance(field.widget, FormWidget)
                 or field.widget in {"password", "json"}
+                or (
+                    isinstance(self.field_choices.get(name), FieldChoices)
+                    and cast(FieldChoices[Any], self.field_choices[name]).searchable
+                )
             ):
                 raise ValueError(f"{owner}: {name!r} must be a writable scalar approval field")
             if name not in self.audit_fields:
@@ -418,6 +451,10 @@ class ModelView[T]:
                 or field.kind not in {"str", "bool", "enum", "int", "float", "decimal"}
                 or field_widget(field)
                 not in {"text", "email", "url", "checkbox", "select", "number"}
+                or (
+                    isinstance(self.field_choices.get(name), FieldChoices)
+                    and cast(FieldChoices[Any], self.field_choices[name]).searchable
+                )
             ):
                 raise ValueError(f"{owner}: {name!r} must be a writable scalar list column")
             result[name] = field, build_schema(source, (field,), nullable_booleans=True)
@@ -556,7 +593,10 @@ class ModelView[T]:
                 raise ValueError(f"{owner}: invalid extra field name {name!r}")
             if name in self.fields or hasattr(BaseModel, name):
                 raise ValueError(f"{owner}: extra field name {name!r} is already in use")
-            if item.kind == "other" or (item.kind == "enum" and not item.choices):
+            has_dynamic = isinstance(self.field_choices.get(name), FieldChoices)
+            if item.kind == "other" or (
+                item.kind == "enum" and not item.choices and not has_dynamic
+            ):
                 raise ValueError(
                     f"{owner}: extra field {name!r} requires a supported kind and choices for enums"
                 )
@@ -614,6 +654,12 @@ class ModelView[T]:
             if spec.audit and not self.audit_fields:
                 raise ValueError(
                     f"{type(self).__name__}: action {spec.name!r} requires audit_fields"
+                )
+            if isinstance(self._source, Table) and any(
+                isinstance(field, RelationField) for field in spec.fields
+            ):
+                raise ValueError(
+                    f"{type(self).__name__}: action {spec.name!r} RelationField requires ModelView"
                 )
             actions[spec.name] = spec
             attrs[spec.name] = attr
@@ -725,6 +771,14 @@ class ModelView[T]:
             callable(rule)
             for name in self.field_permissions
             for rule in self._field_rules("edit", name)
+        )
+
+    @property
+    def _has_parent_forward(self) -> bool:
+        return any(
+            isinstance(fwd, ForwardField) and fwd.from_parent
+            for spec in self.field_choices.values()
+            for fwd in spec.forward_specs
         )
 
     def _query_field_allowed(self, name: str) -> bool:

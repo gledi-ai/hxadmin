@@ -2,12 +2,14 @@
       <div class="flex items-center justify-between gap-2 px-3 py-2">
         <h2 id="inline-heading-{{ group.index }}" class="text-sm font-semibold">{{ group.label }}</h2>
         {% if group.can_create %}
-        {{ m.button(gettext('Add %(model)s', model=group.view.name|lower), 'secondary', size='sm', icon='plus', attrs={
-          'hx-get': admin.url(request, '/' ~ view.identity ~ '/_inline/' ~ group.name ~ '/new') ~ ('?record_pk=' ~ file_record_pk|urlencode if file_record_pk is not none and view._field_has_rule(group.name) else ''),
+        {% set inline_add_attrs = {
+          'hx-get': admin.url(request, '/' ~ view.identity ~ '/_inline/' ~ group.name ~ '/new') ~ ('?record_pk=' ~ file_record_pk|urlencode if file_record_pk is not none and (view._field_has_rule(group.name) or group.view.field_choices) else ''),
           'hx-target': '#inline-drafts-' ~ group.index,
           'hx-swap': 'beforeend',
           'hx-disable': 'this'
-        }) }}
+        } %}
+        {% if group.view._has_parent_forward %}{% set _ = inline_add_attrs.update({'data-inline-parent-forward': '1'}) %}{% endif %}
+        {{ m.button(gettext('Add %(model)s', model=group.view.name|lower), 'secondary', size='sm', icon='plus', attrs=inline_add_attrs) }}
         {% endif %}
       </div>
       <div id="inline-drafts-{{ group.index }}">
