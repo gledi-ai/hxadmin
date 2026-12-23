@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
+from hmac import compare_digest
 from itertools import batched
 from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, Annotated, Any, TextIO, cast
@@ -39,6 +40,7 @@ from hxadmin.concurrency import (
     edit_baseline,
     lock_edit_query,
 )
+from hxadmin.deletion import DeletionImpact, deletion_impact
 from hxadmin.deps import Database
 from hxadmin.export import CSV_MEDIA_TYPE, export_response
 from hxadmin.fields import (
@@ -2564,6 +2566,281 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             ),
         )
 
+    async def _delete_objects(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        objects: Sequence[Any],
+        *,
+        guarded: bool,
+    ) -> None:
+        """Delete explicit targets using the ordinary delete hooks and audit snapshots."""
+        audit_fields = tuple(dict.fromkeys((*view.audit_fields, *view.restore_fields)))
+        entries: list[tuple[str, Snapshot]] = []
+        actor_id = ""
+        if audit is not None and view.audit_fields:
+
+            def capture() -> tuple[str, list[tuple[str, Snapshot]]]:
+                return audit.actor_id(request.state.hxadmin_user), [
+                    (view.pk_of(obj), view._record_snapshot(obj, audit_fields)) for obj in objects
+                ]
+
+            actor_id, entries = (
+                await session.run_sync(lambda _: capture())
+                if isinstance(session, AsyncSession)
+                else capture()
+            )
+        transaction = session.get_transaction()
+        with guard_commit(session, operation="a deletion") if guarded else nullcontext():
+            if isinstance(session, AsyncConnection):
+                table_view = cast(TableView[Any], view)
+                if len(objects) == 1:
+                    if not await table_view._delete(session, request, objects[0]):
+                        raise HTTPException(
+                            status.HTTP_409_CONFLICT if guarded else status.HTTP_404_NOT_FOUND
+                        )
+                else:
+                    keys = [table_view.pk_of(obj) for obj in objects]
+                    for obj in objects:
+                        await table_view._before_delete(session, request, obj)
+                    for key in keys:
+                        if await table_view._delete_row(session, request, key):
+                            continue
+                        # A previous selected row may have deleted this row via a
+                        # database cascade. A surviving out-of-scope row aborts.
+                        exists = (
+                            select(1)
+                            .select_from(table_view.table)
+                            .where(*table_view.pk_clauses(key))
+                        )
+                        if await session.scalar(exists):
+                            raise _delete_conflict()
+            else:
+                for obj in objects:
+                    await view.on_delete(request, session, obj)
+                    if guarded and session.get_transaction() is not transaction:
+                        raise RuntimeError("Leave transaction control for deletes to hxadmin")
+                # Stage the whole selection before flushing, so the ORM can order
+                # deletes and avoid nulling foreign keys of other selected rows.
+                with session.no_autoflush if len(objects) > 1 else nullcontext():
+                    for obj in objects:
+                        await session.delete(obj)
+                if entries:
+                    await session.flush()
+            if guarded and session.get_transaction() is not transaction:
+                raise RuntimeError("Leave transaction control for deletes to hxadmin")
+            if audit is not None:
+                for key, before in entries:
+                    await audit.record(
+                        session,
+                        actor_id=actor_id,
+                        identity=view.identity,
+                        key=key,
+                        operation="delete",
+                        before=before,
+                        after={},
+                    )
+        with CancelScope(shield=True):
+            await session.commit()
+
+    def _delete_conflict() -> HTTPException:
+        return HTTPException(
+            status.HTTP_409_CONFLICT,
+            _("The records or deletion impact changed. Open a new deletion preview."),
+        )
+
+    async def _preview_deletion(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        *,
+        pk: str | None = None,
+        data: FormData | None = None,
+        confirming: bool = False,
+    ) -> Response:
+        if not view.allows_operation(request, "view") or not view.allows_operation(
+            request, "delete"
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
+        if pk is None and not view.allows_bulk_delete(request):
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
+
+        list_url = admin.url(request, f"/{view.identity}/")
+        back = _list_return_url(request, list_url)
+        list_query = urlsplit(back).query
+        all_matching = pk is None and data is not None and data.get("_all_matching") == "1"
+        raw_list = data.get("_list") if data is not None else None
+        if isinstance(raw_list, str):
+            list_query = str(QueryParams(raw_list))
+            back = f"{list_url}?{list_query}" if list_query else list_url
+        keys = (
+            [pk]
+            if pk is not None
+            else list(
+                dict.fromkeys(
+                    value
+                    for value in (data.getlist("pks") if data is not None else ())
+                    if isinstance(value, str)
+                )
+            )
+        )
+        if all_matching and not isinstance(raw_list, str) and "_list" not in request.query_params:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST)
+        selection = [
+            view.identity,
+            "bulk" if pk is None else "single",
+            list_query if all_matching else sorted(keys),
+            all_matching,
+        ]
+
+        try:
+            stmt = view.get_query(request)
+            if confirming:
+                stmt = await lock_edit_query(session, view._source, stmt)
+            if all_matching:
+                saved = await _personal_views(request, session, view.identity)
+                params, _filters = _main_list_params(request, view, QueryParams(list_query), saved)
+                matching = list_statement(
+                    view,
+                    view.get_query(request),
+                    params,
+                    request=request,
+                    relation_scope=partial(admin.relation_scope, request),
+                )
+                async with aclosing(
+                    iter_view_keys(session, view, matching, BULK_BATCH_SIZE)
+                ) as stream:
+                    keys = [key async for key in stream]
+            if not keys:
+                if confirming:
+                    raise _delete_conflict()
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, _("No rows selected."))
+            objects: list[Any] = []
+            if pk is not None:
+                obj = await fetch_one(session, view, stmt, pk)
+                if obj is None:
+                    if confirming:
+                        raise _delete_conflict()
+                    raise HTTPException(status.HTTP_404_NOT_FOUND)
+                objects.append(obj)
+                keys = [view.pk_of(obj)]
+            else:
+                for batch in batched(keys, BULK_BATCH_SIZE, strict=False):
+                    rows = await view_rows_by_key(session, view, stmt, batch)
+                    if len(rows) != len(batch):
+                        if confirming:
+                            raise _delete_conflict()
+                        raise HTTPException(status.HTTP_404_NOT_FOUND)
+                    objects.extend(rows)
+
+            def inspect_impact(db: Any) -> DeletionImpact:
+                if any(
+                    not view._record_operation_allowed(request, "delete", obj) for obj in objects
+                ):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN)
+                return deletion_impact(
+                    db, request, view, objects, tuple(admin.views.values()), lock=confirming
+                )
+
+            impact = await session.run_sync(inspect_impact)
+            revisions = (
+                [await audit.revision(session, view.identity, key) for key in sorted(keys)]
+                if audit is not None and view.audit_fields
+                else []
+            )
+            token = impact.token(admin._delete_preview_secret, [selection, sorted(keys)], revisions)
+            if confirming:
+                supplied = data.getlist("_baseline") if data is not None else []
+                if (
+                    len(supplied) != 1
+                    or not isinstance(supplied[0], str)
+                    or not supplied[0].isascii()
+                    or not compare_digest(supplied[0], token)
+                ):
+                    raise _delete_conflict()
+                if impact.blocked:
+                    raise HTTPException(status.HTTP_409_CONFLICT, _("Deletion is blocked."))
+                ordered = objects
+                if isinstance(session, AsyncConnection):
+                    by_key = {view.pk_of(obj): obj for obj in objects}
+                    ordered = [by_key[key] for key in impact.order]
+                await _delete_objects(request, session, view, ordered, guarded=True)
+                deleted = Toast(
+                    ngettext(
+                        "%(num)s record deleted.",
+                        "%(num)s records deleted.",
+                        len(objects),
+                        num=len(objects),
+                    )
+                )
+                return admin.redirect(request, back, toast=deleted)
+        except IntegrityError as exc:
+            await _rollback(request, session)
+            logger.warning("Delete rejected by a database constraint: %s", exc.orig)
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, _("Other records still refer to the selected records.")
+            ) from None
+        except Exception as exc:
+            await _rollback(request, session)
+            if concurrent_write(exc):
+                raise _delete_conflict() from None
+            raise
+
+        action_url = (
+            admin.url(request, f"/{view.identity}/{pk}/delete")
+            if pk is not None
+            else admin.url(request, f"/{view.identity}/_delete")
+        )
+        if list_query or all_matching:
+            action_url += "?" + urlencode({"_list": list_query})
+        response = admin.render(
+            request,
+            "hxadmin/deletion/preview.html",
+            {
+                "view": view,
+                "impact": impact,
+                "token": token,
+                "count": len(objects),
+                "pks": keys if pk is None and not all_matching else (),
+                "all_matching": all_matching,
+                "action_url": action_url,
+                "back_url": back,
+                "cancel_url": (
+                    admin.url(request, f"/{view.identity}/{pk}") + _list_suffix(list_query)
+                    if pk is not None and request.query_params.get("_from") != "list"
+                    else back
+                ),
+            },
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @router.post("/{identity}/_delete", name="bulk_delete")
+    async def bulk_delete(
+        request: Request,
+        identity: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> Response:
+        view = _view(admin, request, identity)
+        if not view.can_bulk_delete:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        data = await request.form()
+        return await _preview_deletion(
+            request, session, view, data=data, confirming=data.get("_confirm") == "1"
+        )
+
+    @router.get("/{identity}/{pk}/delete", name="delete_preview")
+    async def delete_preview(
+        request: Request,
+        identity: str,
+        pk: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+    ) -> Response:
+        view = _view(admin, request, identity)
+        if not view.requires_delete_preview:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        return await _preview_deletion(request, session, view, pk=pk)
+
     @router.post("/{identity}/{pk}/delete", name="delete")
     async def delete(
         request: Request,
@@ -2574,68 +2851,24 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view = _view(admin, request, identity)
         if not view.allows_operation(request, "delete"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-        audit_fields = tuple(dict.fromkeys((*view.audit_fields, *view.restore_fields)))
-        audit_context = None
+        if view.requires_delete_preview:
+            data = await request.form()
+            return await _preview_deletion(
+                request, session, view, pk=pk, data=data, confirming=True
+            )
         label = ""
         try:
-            if isinstance(session, AsyncConnection):
-                obj = await _object(
-                    request,
-                    session,
-                    view,
-                    pk,
-                    record_operation="delete",
-                    lock=view.prevent_stale_writes or view.can_restore,
-                )
-                label = view._safe_record_label(request, obj)
-                if not await cast(TableView[Any], view)._delete(session, request, obj):
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-                if audit is not None and view.audit_fields:
-                    await audit.record(
-                        session,
-                        actor_id=audit.actor_id(request.state.hxadmin_user),
-                        identity=view.identity,
-                        key=view.pk_of(obj),
-                        operation="delete",
-                        before=view._record_snapshot(obj, audit_fields),
-                        after={},
-                    )
-            else:
-                obj = await _object(
-                    request, session, view, pk, record_operation="delete", lock=view.can_restore
-                )
-                label = await session.run_sync(lambda _: view._safe_record_label(request, obj))
-                if audit is not None and view.audit_fields:
-                    actor_id = await session.run_sync(
-                        lambda _: audit.actor_id(request.state.hxadmin_user)
-                    )
-                    before = await session.run_sync(lambda _: snapshot(obj, audit_fields))
-                    audit_context = actor_id, view.pk_of(obj), before
-                transaction = session.get_transaction()
-                with (
-                    guard_commit(session, operation="an audited deletion")
-                    if view.can_restore
-                    else nullcontext()
-                ):
-                    await view.on_delete(request, session, obj)
-                    if view.can_restore and session.get_transaction() is not transaction:
-                        raise RuntimeError(
-                            "Leave transaction control for recoverable deletes to hxadmin"
-                        )
-                await session.delete(obj)
-                if audit is not None and audit_context is not None:
-                    actor_id, record_key, before = audit_context
-                    await session.flush()
-                    await audit.record(
-                        session,
-                        actor_id=actor_id,
-                        identity=view.identity,
-                        key=record_key,
-                        operation="delete",
-                        before=before,
-                        after={},
-                    )
-            await session.commit()
+            obj = await _object(
+                request,
+                session,
+                view,
+                pk,
+                record_operation="delete",
+                lock=view.can_restore
+                or (isinstance(session, AsyncConnection) and view.prevent_stale_writes),
+            )
+            label = await session.run_sync(lambda _: view._safe_record_label(request, obj))
+            await _delete_objects(request, session, view, [obj], guarded=view.can_restore)
         except IntegrityError as exc:
             await _rollback(request, session)
             logger.warning("Delete rejected by a database constraint: %s", exc.orig)

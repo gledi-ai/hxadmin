@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from http import HTTPStatus
 from pathlib import Path
+from secrets import token_bytes
 from typing import Any, cast
 
 from fastapi import Depends, FastAPI, status
@@ -108,6 +109,7 @@ class HxAdmin:
         default_locale: str = "en",
         locale_resolver: Callable[[Request], str | None] | None = None,
         dashboard: Dashboard | None = None,
+        delete_preview_secret: bytes | None = None,
     ) -> None:
         if (session is None) == (connection is None):
             raise ValueError("Configure exactly one of session or connection")
@@ -145,6 +147,11 @@ class HxAdmin:
         self.logout_url = logout_url
         self.logo_url = logo_url
         self.dashboard = dashboard
+        self._delete_preview_secret = (
+            delete_preview_secret if delete_preview_secret is not None else token_bytes(32)
+        )
+        if not self._delete_preview_secret:
+            raise ValueError("delete_preview_secret must be non-empty")
         self.views: dict[str, ModelView[Any]] = {}
         self.pages: list[AdminPage] = []
         self._page_methods: dict[str, set[str]] = {}

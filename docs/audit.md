@@ -103,6 +103,8 @@ Ordinary delete entries contain only `audit_fields`. With restoration enabled, d
 
 Restoration covers one row. Database-generated computed columns and ORM version counters are regenerated. Views containing unsupported insertable types, file controls, password controls or always-generated identity columns cannot opt in. Relationships are restored through the saved foreign keys, and existing related-record access checks apply. Collections, cascaded deletions, file contents and extra form inputs are outside the snapshot. A missing referenced row or a database constraint can prevent restoration.
 
+[Built-in bulk deletion](views.md#deletion-previews) creates a normal delete entry for each explicitly selected audited record in the same transaction. Each eligible record can be restored individually from **Deleted records**. Cascades and relationship changes remain outside the explicit target's audit snapshot.
+
 Operators need access to the view, history, and the normal view and create operations. Create field permissions and historical value visibility also apply. For a view that overrides `get_query`, explicitly authorize the deleted snapshot before it can be displayed or restored, because an absent record cannot be selected through that query.
 
 ```python

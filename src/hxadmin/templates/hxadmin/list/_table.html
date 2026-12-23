@@ -20,13 +20,15 @@
 {% set hx = 'hx-target="closest .hx-list"' ~ (' hx-push-url="true"' if push_url else '') %}
 {% set export_formats = view.permitted_export_formats(request) if push_url else () %}
 {% set bulk_actions = view.permitted_actions(request, bulk=True) if push_url else () %}
-{% set selectable = bulk_actions or export_formats %}
-{% set matching_enabled = bulk_actions|selectattr('all_matching')|list %}
+{% set bulk_delete = push_url and view.allows_bulk_delete(request) %}
+{% set selectable = bulk_actions or export_formats or bulk_delete %}
+{% set matching_enabled = bulk_actions|selectattr('all_matching')|list or bulk_delete %}
 {% set row_actions_by_pk = row_actions_by_pk|default({}) %}
 {% set can_edit = view.allows_operation(request, 'edit') %}
+{% set can_delete = view.allows_operation(request, 'delete') and (not view.requires_delete_preview or view.allows_operation(request, 'view')) %}
 {% set editable = view.list_edit_fields if push_url and can_edit else {} %}
 {% set list_fields = view._list_fields_for(request, result.rows) %}
-{% set actions = can_edit or view.allows_operation(request, 'delete') or row_actions_by_pk %}
+{% set actions = can_edit or can_delete or row_actions_by_pk %}
 {% if related_create_url %}
 <div class="mb-3 flex justify-end">
   {{ m.button(gettext('Add %(model)s', model=view.name|lower), 'primary', icon='plus', href=related_create_url, attrs={'hx-get': related_create_url, 'hx-target': 'closest .hx-list'}) }}

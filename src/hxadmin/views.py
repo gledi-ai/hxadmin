@@ -82,6 +82,8 @@ class ModelView[T]:
     can_edit: ClassVar[bool] = True
     prevent_stale_writes: ClassVar[bool] = False
     can_delete: ClassVar[bool] = True
+    delete_preview: ClassVar[bool] = False
+    can_bulk_delete: ClassVar[bool] = False
     list_filters: ClassVar[tuple[str, ...]] = ()
     custom_filters: ClassVar[tuple[CustomFilter, ...]] = ()
     list_presets: ClassVar[tuple[ListPreset, ...]] = ()
@@ -880,6 +882,17 @@ class ModelView[T]:
         """Combine the view-level permission with the record-level restriction."""
         return self.allows_operation(request, operation) and self._record_operation_allowed(
             request, operation, obj
+        )
+
+    @property
+    def requires_delete_preview(self) -> bool:
+        return self.delete_preview or self.can_bulk_delete
+
+    def allows_bulk_delete(self, request: Request) -> bool:
+        return (
+            self.can_bulk_delete
+            and self.allows_operation(request, "view")
+            and self.allows_operation(request, "delete")
         )
 
     def _record_operation_allowed(

@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from fastapi import FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, event, func, select
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncSession,
@@ -46,6 +46,13 @@ DB_PATH = Path(__file__).parent / "demo.db"
 engine = create_async_engine(f"sqlite+aiosqlite:///{DB_PATH}")
 sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
 audit_table = define_audit_table(metadata)
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def enforce_foreign_keys(connection: Any, _: Any) -> None:
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 
 def movement_total(ctx: ReportContext) -> Select[Any]:
@@ -160,6 +167,7 @@ async def logout(request: Request) -> RedirectResponse:
 @admin.register
 class WarehouseView(ModelView[Warehouse]):
     model = Warehouse
+    delete_preview = True
     category = "Inventory"
     icon = "warehouse"
     searchable = ("name", "city")
@@ -187,6 +195,7 @@ def price_access(
 @admin.register
 class ProductView(ModelView[Product]):
     model = Product
+    delete_preview = True
     field_permissions: ClassVar[Mapping[str, FieldPermission[Product]]] = {
         "sku": {"edit": FieldAccess.READ_ONLY},
         "price": {"edit": price_access},
@@ -205,6 +214,7 @@ class ProductView(ModelView[Product]):
 @admin.register
 class StockMoveView(ModelView[StockMove]):
     model = StockMove
+    can_bulk_delete = True
     prevent_stale_writes = True
     audit_fields = ("product_id", "warehouse_id", "kind", "quantity", "moved_on")
     can_restore = True
@@ -297,6 +307,7 @@ core_admin = HxAdmin(
 @core_admin.register
 class CoreProductView(TableView[ProductRecord]):
     table = products
+    can_bulk_delete = True
     name = "Product"
     name_plural = "Products"
     icon = "package"

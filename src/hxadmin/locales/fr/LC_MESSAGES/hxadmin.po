@@ -1017,3 +1017,138 @@ msgstr "Cette entrée d’audit ne peut plus être appliquée."
 
 msgid "This reversal requires approval before it can take effect."
 msgstr "Cette annulation doit être approuvée avant de prendre effet."
+
+#, python-format
+msgid "%(num)s record deleted."
+msgid_plural "%(num)s records deleted."
+msgstr[0] "%(num)s enregistrement supprimé."
+msgstr[1] "%(num)s enregistrements supprimés."
+msgstr[2] "%(num)s enregistrements supprimés."
+
+#, python-format
+msgid "%(num)s record selected for deletion."
+msgid_plural "%(num)s records selected for deletion."
+msgstr[0] "%(num)s enregistrement sélectionné pour suppression."
+msgstr[1] "%(num)s enregistrements sélectionnés pour suppression."
+msgstr[2] "%(num)s enregistrements sélectionnés pour suppression."
+
+msgid ""
+"A related record or relationship could not be inspected. Deletion cannot "
+"be confirmed."
+msgstr ""
+"Un enregistrement lié ou une relation n’a pas pu être inspecté. La "
+"suppression ne peut pas être confirmée."
+
+msgid "Blocking records"
+msgstr "Enregistrements bloquants"
+
+msgid "Clear foreign key"
+msgstr "Effacer la clé étrangère"
+
+msgid "Confirm deletion"
+msgstr "Confirmer la suppression"
+
+msgid "Database delete cascade"
+msgstr "Suppression en cascade de la base de données"
+
+msgid "Database foreign key is not enforced"
+msgstr "La clé étrangère n’est pas appliquée par la base de données"
+
+msgid "Database foreign key restriction"
+msgstr "Contrainte de clé étrangère de la base de données"
+
+msgid "Database sets foreign key to its default"
+msgstr "La base de données rétablit la valeur par défaut de la clé étrangère"
+
+msgid "Database sets foreign key to null"
+msgstr "La base de données met la clé étrangère à NULL"
+
+msgid "Delete selected"
+msgstr "Supprimer la sélection"
+
+msgid "Deletion is blocked."
+msgstr "La suppression est bloquée."
+
+msgid "Deletion is blocked. Resolve the restrictions below before trying again."
+msgstr ""
+"La suppression est bloquée. Résolvez les restrictions ci-dessous avant de"
+" réessayer."
+
+msgid "Foreign key cannot be cleared"
+msgstr "La clé étrangère ne peut pas être effacée"
+
+msgid "ORM delete cascade"
+msgstr "Suppression en cascade de l’ORM"
+
+msgid "ORM relationship cleanup"
+msgstr "Suppression des liens par l’ORM"
+
+msgid "Other records still refer to the selected records."
+msgstr ""
+"D’autres enregistrements font encore référence aux enregistrements "
+"sélectionnés."
+
+msgid "Related records to delete"
+msgstr "Enregistrements liés à supprimer"
+
+msgid "Related records to update"
+msgstr "Enregistrements liés à mettre à jour"
+
+msgid "Relationship links to remove"
+msgstr "Liens de relation à supprimer"
+
+msgid "Required relationship"
+msgstr "Relation obligatoire"
+
+msgid "Review deletion"
+msgstr "Vérifier la suppression"
+
+msgid "Selected records"
+msgstr "Enregistrements sélectionnés"
+
+msgid ""
+"Selected records may be restored individually from audit history. "
+"Cascaded deletions and relationship changes are outside those snapshots."
+msgstr ""
+"Les enregistrements sélectionnés peuvent être restaurés individuellement "
+"depuis l’historique d’audit. Les suppressions en cascade et les "
+"modifications des relations ne figurent pas dans ces instantanés."
+
+msgid "Selection includes all matching pages of the list."
+msgstr "La sélection couvre toutes les pages correspondantes de la liste."
+
+msgid "Some affected records or fields are restricted by your permissions."
+msgstr ""
+"Vos autorisations restreignent l’accès à certains enregistrements ou "
+"champs concernés."
+
+msgid ""
+"Some relationship effects could not be determined from the available "
+"metadata."
+msgstr ""
+"Certains effets sur les relations n’ont pas pu être déterminés à partir "
+"des métadonnées disponibles."
+
+msgid ""
+"The preview uses ORM relationships and available foreign keys. Database "
+"triggers, other constraints and application delete hooks may have "
+"additional effects."
+msgstr ""
+"L’aperçu s’appuie sur les relations ORM et les clés étrangères "
+"disponibles. Les déclencheurs de base de données, les autres contraintes "
+"et les hooks de suppression de l’application peuvent avoir d’autres "
+"effets."
+
+msgid "The records or deletion impact changed. Open a new deletion preview."
+msgstr ""
+"Les enregistrements ou les effets de la suppression ont changé. Ouvrez un"
+" nouvel aperçu de suppression."
+
+msgid "This cannot be undone."
+msgstr "Cette action est irréversible."
+
+msgid "Uncertain relationship effect"
+msgstr "Effet incertain sur la relation"
+
+msgid "Uncertain relationship effects"
+msgstr "Effets incertains sur les relations"

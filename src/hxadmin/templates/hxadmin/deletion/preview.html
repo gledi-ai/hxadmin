@@ -1,0 +1,70 @@
+{% extends "hxadmin/layout.html" %}
+{% import "hxadmin/_macros.html" as m with context %}
+{% block title %}{{ gettext('Review deletion') }} · {{ admin.title }}{% endblock %}
+{% block breadcrumb %}<a href="{{ back_url }}" class="hover:underline">{{ view.name_plural }}</a> / {{ gettext('Review deletion') }}{% endblock %}
+{% block content %}
+<div class="max-w-[720px] space-y-4">
+  <div>
+    <h1 class="text-xl font-semibold">{{ gettext('Review deletion') }}</h1>
+    <p class="mt-1 text-sm text-fg-muted">{{ ngettext('%(num)s record selected for deletion.', '%(num)s records selected for deletion.', count, num=count) }}</p>
+    {% if all_matching %}<p class="mt-1 text-sm text-fg-muted">{{ gettext('Selection includes all matching pages of the list.') }}</p>{% endif %}
+  </div>
+  {% if impact.blocked %}
+    {{ m.alert(gettext('Deletion is blocked. Resolve the restrictions below before trying again.'), 'danger') }}
+  {% endif %}
+  {% if impact.restricted %}
+    {{ m.alert(gettext('Some affected records or fields are restricted by your permissions.'), 'danger') }}
+  {% endif %}
+  {% set headings = [
+    ('target', gettext('Selected records')),
+    ('cascade', gettext('Related records to delete')),
+    ('unlink', gettext('Relationship links to remove')),
+    ('update', gettext('Related records to update')),
+    ('block', gettext('Blocking records')),
+    ('unknown', gettext('Uncertain relationship effects'))
+  ] %}
+  {% for effect, heading in headings %}
+    {% set groups = impact.groups|selectattr('effect', 'equalto', effect)|list %}
+    {% if groups %}
+      {% call m.card() %}
+        <h2 class="mb-3 font-semibold">{{ heading }}</h2>
+        <ul class="space-y-3 text-sm">
+          {% for group in groups %}
+          <li>
+            <div class="font-medium">{{ group.name }} <span class="text-fg-muted">· {{ group.count }}</span></div>
+            {% if group.notes %}<p class="mt-1 text-xs text-fg-muted">{{ group.notes|sort|join(' · ') }}</p>{% endif %}
+            {% if group.records %}
+            <ul class="ml-5 mt-1 list-disc space-y-1 text-fg-muted">
+              {% for record in group.records %}<li class="break-words">{{ record }}</li>{% endfor %}
+            </ul>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      {% endcall %}
+    {% endif %}
+  {% endfor %}
+  {{ m.alert(gettext('The preview uses ORM relationships and available foreign keys. Database triggers, other constraints and application delete hooks may have additional effects.'), 'warning') }}
+  {% if impact.uncertain %}
+    {{ m.alert(gettext('Some relationship effects could not be determined from the available metadata.'), 'warning') }}
+  {% endif %}
+  {% if impact.uninspectable %}
+    {{ m.alert(gettext('A related record or relationship could not be inspected. Deletion cannot be confirmed.'), 'danger') }}
+  {% endif %}
+  {% if view.can_restore %}
+    <p class="text-sm text-fg-muted">{{ gettext('Selected records may be restored individually from audit history. Cascaded deletions and relationship changes are outside those snapshots.') }}</p>
+  {% else %}
+    <p class="text-sm text-fg-muted">{{ gettext('This cannot be undone.') }}</p>
+  {% endif %}
+  <form method="post" action="{{ action_url }}" class="flex gap-2">
+    {% if not impact.blocked %}
+      <input type="hidden" name="_confirm" value="1">
+      <input type="hidden" name="_baseline" value="{{ token }}">
+      {% if all_matching %}<input type="hidden" name="_all_matching" value="1">{% endif %}
+      {% for pk in pks %}<input type="hidden" name="pks" value="{{ pk }}">{% endfor %}
+      {{ m.button(gettext('Confirm deletion'), 'danger', type='submit', icon='trash-2') }}
+    {% endif %}
+    {{ m.button(gettext('Cancel'), 'secondary', href=cancel_url) }}
+  </form>
+</div>
+{% endblock %}

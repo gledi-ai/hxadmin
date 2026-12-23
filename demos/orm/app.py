@@ -215,6 +215,7 @@ def priority_access(request: Request, operation: FieldOperation, obj: Task | Non
 @admin.register
 class UserView(DemoPermissions, ModelView[User]):
     model = User
+    delete_preview = True
     field_permissions: ClassVar[Mapping[str, FieldPermission[User]]] = {"email": email_access}
     category = "People"
     icon = "users"
@@ -232,6 +233,7 @@ class UserView(DemoPermissions, ModelView[User]):
 @admin.register
 class ProjectView(DemoPermissions, ModelView[Project]):
     model = Project
+    delete_preview = True
     related_create = ("tasks",)
     form_inlines = ("tasks",)
     form_layout = (
@@ -252,6 +254,7 @@ class ProjectView(DemoPermissions, ModelView[Project]):
 @admin.register
 class TaskView(DemoPermissions, ModelView[Task]):
     model = Task
+    can_bulk_delete = True
     field_permissions: ClassVar[Mapping[str, FieldPermission[Task]]] = {
         "project": {"edit": assignment_access},
         "assignee": {"edit": assignment_access},

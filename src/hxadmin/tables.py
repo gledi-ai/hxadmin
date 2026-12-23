@@ -221,11 +221,19 @@ class TableView[T = SimpleNamespace](ModelView[T]):
         self, connection: AsyncConnection, request: Request, obj: TableRecord[T]
     ) -> bool:
         pk = self.pk_of(obj)
+        await self._before_delete(connection, request, obj)
+        return await self._delete_row(connection, request, pk)
+
+    async def _before_delete(
+        self, connection: AsyncConnection, request: Request, obj: TableRecord[T]
+    ) -> None:
         transaction = connection.get_transaction()
         with guard_commit(connection, operation="a table delete"):
             await self.on_table_delete(request, connection, obj._mapped)
             if connection.get_transaction() is not transaction:
                 raise RuntimeError("Leave transaction control for table deletes to hxadmin")
+
+    async def _delete_row(self, connection: AsyncConnection, request: Request, pk: str) -> bool:
         statement = self.table.delete().where(*self._write_scope(request, pk))
         result = await connection.execute(statement)
         return result.rowcount == 1

@@ -253,7 +253,7 @@ Try the advanced filter builder on **Tasks** in the ORM demo, including the
 
 ## Row menu
 
-When the view has Edit, Delete or a permitted row action, every row has a `⋯` button in its last column, always visible, opening a menu with View (when `can_view`), Edit (when `can_edit`), the row's permitted actions, a separator, then Delete in danger colour (when `can_delete`). Delete and actions with `confirm` open the shared confirm dialog; choosing any item closes the menu. The menu is keyboard-navigable: arrows move, Home and End jump, Esc closes and returns focus to the button.
+When the view has Edit, Delete or a permitted row action, every row has a `⋯` button in its last column, always visible, opening a menu with View (when `can_view`), Edit (when `can_edit`), the row's permitted actions, a separator, then Delete in danger colour (when `can_delete`). Delete opens the shared confirm dialog or the [deletion impact preview](views.md#deletion-previews) when enabled. Custom actions with `confirm` open the shared dialog. Choosing any item closes the menu. The menu is keyboard-navigable: arrows move, Home and End jump, Esc closes and returns focus to the button.
 
 ## Pagination
 
@@ -261,7 +261,9 @@ Below the table, "Showing 1–25 of 60" sits next to a Rows per page select (`pa
 
 ## Bulk actions
 
-Rows have checkboxes when the view has permitted bulk actions or `export_formats`. The selection toolbar shows a count, the available bulk actions, an Export menu when enabled, and a **Clear selection** button. The select-all checkbox shows an indeterminate state when some visible rows are checked. Sorting, paging, filtering, or running an action clears a selection of individual rows.
+Set `can_bulk_delete = True` on a view to add **Delete selected**. Check individual rows, or select the current page and choose **Select all N matching rows** to include every page of the current search, filters, and preset. The next page shows the [deletion impact preview](views.md#deletion-previews). Confirmation rechecks membership and permissions for the entire selection and deletes the selected records in one transaction.
+
+Rows have checkboxes when the view has permitted bulk deletion, bulk actions or `export_formats`. The selection toolbar shows a count, the available bulk actions, an Export menu when enabled, and a **Clear selection** button. The select-all checkbox shows an indeterminate state when some visible rows are checked. Sorting, paging, filtering, or running an action clears a selection of individual rows.
 
 Bulk [action forms](actions.md#action-forms) open a dialog for inputs and keep the selected records through validation retries.
 

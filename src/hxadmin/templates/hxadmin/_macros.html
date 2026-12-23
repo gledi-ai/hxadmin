@@ -80,8 +80,12 @@
 {%- endif -%}
 {%- endmacro %}
 
-{% macro delete_menu_item(view, obj) -%}
+{% macro delete_menu_item(view, obj, origin='detail') -%}
 {%- set url = admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/delete') ~ list_suffix|default('') -%}
+{%- if view.requires_delete_preview -%}
+{%- if origin == 'list' %}{% set url = url ~ ('&' if '?' in url else '?') ~ '_from=list' %}{% endif -%}
+{{ menu_item(gettext("Delete"), href=url, icon="trash-2", tone="danger", attrs={"@click": "close(true)"}) }}
+{%- else -%}
 {%- set payload = {
     "title": gettext("Delete %(record)s?", record=view.name|lower),
     "message": gettext("Delete %(record)s? This cannot be undone.", record=view._safe_record_label(request, obj)),
@@ -89,17 +93,20 @@
 } -%}
 {%- set submit = "htmx.ajax('POST', " ~ url|tojson|forceescape ~ ", {swap: 'none'})" -%}
 {{ menu_item(gettext("Delete"), icon="trash-2", tone="danger", attrs={"@click": "close(true); $dispatch('confirm', Object.assign(" ~ payload|tojson|forceescape ~ ", {submit: () => " ~ submit ~ "}))"}) }}
+{%- endif -%}
 {%- endmacro %}
 
 {% macro bulk_bar(view, result, oob=False) -%}
 {%- set bulk_actions = view.permitted_actions(request, bulk=True) -%}
 {%- set matching_actions = bulk_actions|selectattr('all_matching')|list -%}
+{%- set bulk_delete = view.allows_bulk_delete(request) -%}
+{%- set delete_url = admin.url(request, '/' ~ view.identity ~ '/_delete') ~ '?_list=' ~ result.params.qs()|urlencode -%}
 {%- set export_formats = view.permitted_export_formats(request) -%}
 <div id="list-bulk-actions"{% if oob %} hx-swap-oob="true"{% endif %} x-show="count > 0" x-cloak
      class="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm max-sm:order-last max-sm:basis-full">
-  {%- if bulk_actions or export_formats %}
+  {%- if bulk_actions or export_formats or bulk_delete %}
   <span class="mr-1 font-medium" role="status" x-text="{{ gettext('{count} selected')|tojson|forceescape }}.replace('{count}', allMatching ? {{ result.total }} : count)"></span>
-  {%- if matching_actions %}
+  {%- if matching_actions or bulk_delete %}
     {%- if result.pages > 1 %}
       {{ button(gettext('Select all %(count)s matching rows', count=result.total), 'ghost', 'sm', attrs={'x-show': '!allMatching && count === total', '@click': 'selectMatching()'}) }}
     {%- endif %}
@@ -115,8 +122,14 @@
         {% if action.icon %}{{ icon(action.icon, 'size-4 shrink-0') }}{% endif %}{{ action.label }}
       </button>
     {%- endfor %}
+    {%- if bulk_delete %}
+    {{ button(gettext('Delete selected'), 'danger', 'sm', icon='trash-2', type='submit', attrs={'form': 'bulk', 'formmethod': 'post', 'formaction': delete_url, 'name': '_all_matching', 'value': '1', 'x-show': 'allMatching'}) }}
+    {%- endif %}
   {%- endif %}
   <span class="contents" x-show="!allMatching">
+    {%- if bulk_delete %}
+    {{ button(gettext('Delete selected'), 'danger', 'sm', icon='trash-2', type='submit', attrs={'form': 'bulk', 'formmethod': 'post', 'formaction': delete_url}) }}
+    {%- endif %}
     {%- for action in bulk_actions %}{{ action_button(view, action, none, 'list', button_classes('secondary', 'sm')) }}{% endfor %}
     {{ export_control(export_formats, admin.url(request, '/' ~ view.identity ~ '/_export/')) }}
   </span>
@@ -323,7 +336,7 @@
 {% macro row_menu(view, obj, row_actions, id_prefix="") -%}
 {%- set can_view = view.allows_operation(request, 'view') -%}
 {%- set can_edit = view.allows_record_operation(request, 'edit', obj) -%}
-{%- set can_delete = view.allows_record_operation(request, 'delete', obj) -%}
+{%- set can_delete = view.allows_record_operation(request, 'delete', obj) and (not view.requires_delete_preview or view.allows_operation(request, 'view')) -%}
 {%- set has_head = can_view or can_edit or row_actions -%}
 {%- if has_head or can_delete -%}
 {%- set trigger -%}{{ icon('ellipsis', 'size-4') }}{%- endset -%}
@@ -332,7 +345,7 @@
   {%- if can_edit %}{{ menu_item(gettext('Edit'), href=admin.url(request, '/' ~ view.identity ~ '/' ~ view.pk_of(obj) ~ '/edit') ~ list_suffix|default(''), icon='pencil') }}{% endif %}
   {%- for action in row_actions %}{{ action_menu_item(view, action, obj, 'list', inset=can_view or can_edit or can_delete) }}{% endfor %}
   {%- if can_delete and has_head %}{{ menu_separator() }}{% endif %}
-  {%- if can_delete %}{{ delete_menu_item(view, obj) }}{% endif %}
+  {%- if can_delete %}{{ delete_menu_item(view, obj, 'list') }}{% endif %}
 {%- endcall -%}
 {%- endif -%}
 {%- endmacro %}
