@@ -2,8 +2,9 @@
 {% import "hxadmin/_macros.html" as m with context %}
 {% set list_url = admin.url(request, '/' ~ view.identity ~ '/') %}
 {% set import_url = list_url ~ '_import/' %}
-{% set mode_query = '?update=true' if update else '' %}
-{% set heading = gettext('Update %(models)s from CSV', models=view.name_plural|lower) if update else gettext('Import %(models)s', models=view.name_plural|lower) %}
+{% set mode_query = '?upsert=true' if upsert else '?update=true' if update else '' %}
+{% set xlsx = 'xlsx' in view.import_formats %}
+{% set heading = gettext('Create or update %(models)s', models=view.name_plural|lower) if upsert else gettext('Update %(models)s', models=view.name_plural|lower) if update and xlsx else gettext('Update %(models)s from CSV', models=view.name_plural|lower) if update else gettext('Import %(models)s', models=view.name_plural|lower) %}
 {% block title %}{{ gettext('Update %(models)s', models=view.name_plural|lower) if update else heading }} · {{ admin.title }}{% endblock %}
 {% block breadcrumb %}<a href="{{ admin.url(request, '/') }}" class="hover:underline">{{ gettext('Dashboard') }}</a> / <a href="{{ list_url }}" class="hover:underline">{{ view.name_plural }}</a>{% endblock %}
 {% block content %}
@@ -20,7 +21,8 @@
     <table class="w-full text-left text-sm">
       <thead>
         <tr class="border-t border-border">
-          <th scope="col" class="px-3 py-2">{{ gettext('CSV line') }}</th>
+          <th scope="col" class="px-3 py-2">{{ gettext('File row') if xlsx else gettext('CSV line') }}</th>
+          {% if upsert %}<th scope="col" class="px-3 py-2">{{ gettext('Operation') }}</th>{% endif %}
           {% for column in columns %}<th scope="col" class="px-3 py-2">{{ column }}</th>{% endfor %}
         </tr>
       </thead>
@@ -28,6 +30,7 @@
         {% for row in rows %}
         <tr class="border-t border-border align-top">
           <th scope="row" class="px-3 py-2">{{ row.line }}</th>
+          {% if upsert %}<td class="px-3 py-2">{% if row.update is not none %}{{ gettext('Update') if row.update else gettext('Create') }}{% endif %}</td>{% endif %}
           {% if row.cells|length == columns|length %}
           {% for column in columns %}
           <td class="px-3 py-2">
@@ -46,7 +49,7 @@
         </tr>
         {% if row.cells|length == columns|length %}
           {% if row.errors.form or row.errors.fields.keys()|reject('in', columns)|list %}
-          <tr><td colspan="{{ columns|length + 1 }}" class="px-3 pb-2">
+          <tr><td colspan="{{ columns|length + (2 if upsert else 1) }}" class="px-3 pb-2">
             {% if row.errors.form %}{{ m.alert(row.errors.form, 'danger') }}{% endif %}
             {% for field, message in row.errors.fields.items() if field not in columns %}{{ m.alert(field ~ ' · ' ~ message, 'danger') }}{% endfor %}
           </td></tr>
@@ -58,21 +61,54 @@
   </div>
 </section>
 {% endif %}
-{% if payload %}
+{% if source_columns %}
+<form method="post" enctype="multipart/form-data" action="{{ import_url }}map{{ mode_query }}" class="max-w-[720px] rounded-lg border border-border bg-surface p-4">
+  <h2 class="mb-2 font-semibold">{{ gettext('Map uploaded columns') }}</h2>
+  <p class="mb-4 text-sm text-fg-muted">{{ gettext('Choose a target field for each uploaded column. Ignore columns you do not want to import.') }}</p>
+  <input type="hidden" name="csv" value="{{ payload }}">
+  <div class="space-y-3">
+    {% for column in source_columns %}
+    {% set index = loop.index0 %}
+    <div class="grid grid-cols-1 items-center gap-3 sm:grid-cols-2">
+      <label for="import-map-{{ index }}" class="break-all text-sm font-medium">{{ column or gettext('Empty header') }}</label>
+      <select id="import-map-{{ index }}" name="mapping" class="w-full rounded-md border border-input bg-surface p-2 text-sm">
+        <option value="">{{ gettext('Ignore column') }}</option>
+        {% for field in mapping_fields %}
+        <option value="{{ field.name }}"{% if index < mapping|length and mapping[index] == field.name %} selected{% endif %}>{{ field.label }} ({{ field.name }}){% if field.name in view.import_relation_keys %} · {{ view.import_relation_keys[field.name] }}{% endif %}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="mt-4 flex flex-wrap items-center gap-2">
+    {{ m.button(gettext('Preview import'), 'primary', type='submit') }}
+    {{ m.button(gettext('Choose another file'), 'ghost', href=import_url ~ 'upload' ~ mode_query) }}
+    {{ m.button(gettext('Cancel'), 'ghost', href=list_url) }}
+  </div>
+</form>
+{% elif payload %}
 <form method="post" enctype="multipart/form-data" action="{{ import_url }}confirm{{ mode_query }}" class="flex flex-wrap items-center gap-2">
   <input type="hidden" name="csv" value="{{ payload }}">
+  {% for name in mapping %}<input type="hidden" name="mapping" value="{{ name }}">{% endfor %}
   {{ m.button(ngettext('Update %(num)s record', 'Update %(num)s records', rows|length) if update else ngettext('Import %(num)s record', 'Import %(num)s records', rows|length), 'primary', type='submit') }}
   {{ m.button(gettext('Choose another file'), 'ghost', href=import_url ~ 'upload' ~ mode_query) }}
   {{ m.button(gettext('Cancel'), 'ghost', href=list_url) }}
 </form>
 {% else %}
 <form method="post" enctype="multipart/form-data" action="{{ import_url }}upload{{ mode_query }}" class="max-w-[720px] rounded-lg border border-border bg-surface p-4">
-  <label for="import-csv" class="block text-sm font-medium">{{ gettext('CSV file') }}</label>
-  <p id="import-help" class="mt-2 text-sm text-fg-muted">{% if update %}{{ gettext('Match records by %(fields)s. Include the columns you want to update.', fields=view.import_match_fields|join(', ')) }} {% else %}{{ gettext('Use the template’s column names.') }} {% endif %}{{ gettext('Up to %(limit)s records and 1 MiB per file.', limit=max_rows|hx_display_value) }}</p>
-  <input type="file" id="import-csv" name="csv" accept=".csv,text/csv" required aria-describedby="import-help" class="mt-2 block w-full rounded-md border border-input p-2 text-sm">
+  <label for="import-csv" class="block text-sm font-medium">{{ gettext('CSV or Excel file') if xlsx and 'csv' in view.import_formats else gettext('Excel file') if xlsx else gettext('CSV file') }}</label>
+  <p id="import-help" class="mt-2 text-sm text-fg-muted">{% if upsert %}{{ gettext('Match records by %(fields)s. Unmatched keys create records.', fields=view.import_match_fields|join(', ')) }} {% elif update %}{{ gettext('Match records by %(fields)s. Include the columns you want to update.', fields=view.import_match_fields|join(', ')) }} {% else %}{{ gettext('Use the template’s column names or map your uploaded columns.') }} {% endif %}{{ gettext('Up to %(limit)s records and 1 MiB per file.', limit=max_rows|hx_display_value) }}</p>
+  <input type="file" id="import-csv" name="csv" accept="{% if 'csv' in view.import_formats %}.csv,text/csv{% endif %}{% if xlsx %}{% if 'csv' in view.import_formats %},{% endif %}.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet{% endif %}" required aria-describedby="import-help" class="mt-2 block w-full rounded-md border border-input p-2 text-sm">
+  <label class="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" name="map_columns" value="1"> {{ gettext('Map columns before preview') }}</label>
+  {% if view.import_relation_keys %}
+  <ul class="mt-3 text-sm text-fg-muted">
+    {% for field in mapping_fields if field.name in view.import_relation_keys %}<li>{{ gettext('%(field)s: look up by %(key)s', field=field.name, key=view.import_relation_keys[field.name]) }}</li>{% endfor %}
+  </ul>
+  {% endif %}
   <div class="mt-4 flex flex-wrap items-center gap-2">
     {{ m.button(gettext('Preview updates') if update else gettext('Preview import'), 'primary', type='submit') }}
-    {{ m.button(gettext('Download template'), 'secondary', icon='download', href=import_url ~ 'template' ~ mode_query) }}
+    {% if 'csv' in view.import_formats %}{{ m.button(gettext('Download template') if not xlsx else gettext('Download CSV template'), 'secondary', icon='download', href=import_url ~ 'template' ~ mode_query) }}{% endif %}
+    {% if xlsx %}{{ m.button(gettext('Download Excel template'), 'secondary', icon='download', href=import_url ~ 'template' ~ (mode_query ~ '&' if mode_query else '?') ~ 'format=xlsx') }}{% endif %}
     {{ m.button(gettext('Cancel'), 'ghost', href=list_url) }}
   </div>
 </form>

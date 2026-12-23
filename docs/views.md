@@ -65,7 +65,7 @@ be visible through this query for the create to commit.
 
 Table views support generated CRUD, [list-cell editing](lists.md#inline-editing),
 search, sorting, scalar filters, [contextual field choices](forms.md#contextual-field-choices-and-dependent-pickers)
-(including searchable `FieldChoices` using `ctx.database`), [CSV import](import.md), [export](export.md),
+(including searchable `FieldChoices` using `ctx.database`), [Data import](import.md), [export](export.md),
 [file uploads](forms.md#file-and-image-fields), [audit history](audit.md) and
 [approvals](approvals.md). Configure audit and approval tables on the admin using
 the same database as the Core table. ORM relationship widgets, `RelationChoices`, related tabs and
@@ -113,7 +113,11 @@ on PostgreSQL and SQLite with aiosqlite. Configure one database dependency per
 | `form_layout` | `()` | [Rows, sections and tabs](forms.md#organizing-forms) shared by create and edit |
 | `create_form_layout` / `edit_form_layout` | `None` | Override the shared layout for one operation |
 | `export_formats` / `export_columns` / `export_max_rows` | `()` / list columns / `10_000` | See [Export](export.md) |
-| `import_columns` | `()` | Opt in to [CSV import](import.md) and choose the editable columns |
+| `import_columns` | `()` | Opt in to [data import](import.md) and choose the create columns |
+| `import_formats` | `("csv",)` | Accepted formats; add `"xlsx"` with the XLSX extra |
+| `import_match_fields` / `import_update_columns` | `()` / `()` | Identify existing records and choose update columns |
+| `import_relation_keys` | `{}` | Map relationship or table foreign key fields to related lookup columns |
+| `import_upsert` | `False` | Enable combined create-and-update imports |
 | `can_view` / `can_create` / `can_edit` / `can_delete` | `True` | Enable pages and buttons |
 | `delete_preview` | `False` | Require a deletion impact preview before deleting a record |
 | `can_bulk_delete` | `False` | Enable built-in bulk deletion and require previews for all built-in deletes |
@@ -295,7 +299,7 @@ class TaskView(ModelView[Task]):
 
 The hook is synchronous and defaults to allowing the operation. Use loaded attributes such as scalar columns, since the hook also runs when rendering each row. The view-level operation must be enabled and allowed, and the record must be in scope for `get_query`. An in-scope record denied by the hook returns 403 on direct edit and delete requests, including list-cell edits and downloads attached to the edit form.
 
-The hook sees the existing record before submitted values are applied. It also gates edits to existing children in inline forms and CSV updates. Use [`validate_write`](forms.md#validating-proposed-writes) for rules about submitted changes, such as who may reassign a task. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hooks](actions.md#permissions).
+The hook sees the existing record before submitted values are applied. It also gates edits to existing children in inline forms and import updates. Use [`validate_write`](forms.md#validating-proposed-writes) for rules about submitted changes, such as who may reassign a task. Template overrides can use `view.allows_record_operation(request, "edit", obj)` to apply both permission checks. Custom actions use their own [permission hooks](actions.md#permissions).
 
 ### Permissions per field
 
@@ -348,7 +352,7 @@ The callback receives the request, the operation and the persisted record before
 
 Field rules restrict configured fields and respect the existing view and record permissions, form exclusions, static `Field.readonly`, primary-key restrictions and approval configuration. They support scalar columns, relationships, files and form-only `ExtraField` inputs. A relationship and its local foreign-key columns use the most restrictive of their rules. Assigning a collection also checks protected foreign keys and inverse relationships on affected child records. Hidden controls are omitted from the form layout. Read-only relationships and files are displayed without a picker or upload control.
 
-Interactive forms discard submitted values for hidden and read-only fields, including checkbox, relationship and file inputs. They validate the remaining editable fields and pass only their values to `validate_write` and save hooks. Required protected create fields need a database default or a value supplied by application save logic. List-cell editing and protected file/relationship lookup URLs enforce the same policy on the server. Inline groups also respect the parent relationship's access, and each child uses its own rule and record state. CSV imports reject protected input columns or rows in preview and confirmation, and a failed confirmation rolls back the batch.
+Interactive forms discard submitted values for hidden and read-only fields, including checkbox, relationship and file inputs. They validate the remaining editable fields and pass only their values to `validate_write` and save hooks. Required protected create fields need a database default or a value supplied by application save logic. List-cell editing and protected file/relationship lookup URLs enforce the same policy on the server. Inline groups also respect the parent relationship's access, and each child uses its own rule and record state. Data imports reject protected input columns or rows in preview and confirmation, and a failed confirmation rolls back the batch.
 
 Lists and exports omit columns hidden for every returned row and leave a blank cell when visibility varies across those rows. Audit history uses the reader's current field permissions, and change requests require editability at submission and approval. Built-in labels fall back to the record identity when mapped fields are hidden. Primary-key values used for record identity remain part of URLs and selection controls.
 

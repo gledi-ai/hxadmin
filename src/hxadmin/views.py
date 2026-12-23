@@ -36,6 +36,8 @@ from hxadmin.fields import (
 from hxadmin.filters import Filter, resolve_filters
 from hxadmin.form_layout import FormLayout, LayoutNode, render_layout, validate_layout
 from hxadmin.forms import build_schema
+from hxadmin.import_files import ImportFormat, check_import_formats
+from hxadmin.import_relations import relation_lookups
 from hxadmin.list_presets import ListPreset, resolve_list_presets
 from hxadmin.pk import pk_clauses_for, pk_string_for
 
@@ -102,6 +104,9 @@ class ModelView[T]:
     import_columns: ClassVar[tuple[str, ...]] = ()
     import_match_fields: ClassVar[tuple[str, ...]] = ()
     import_update_columns: ClassVar[tuple[str, ...]] = ()
+    import_formats: ClassVar[tuple[ImportFormat, ...]] = ("csv",)
+    import_relation_keys: ClassVar[Mapping[str, str]] = {}
+    import_upsert: ClassVar[bool] = False
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {}
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -289,6 +294,9 @@ class ModelView[T]:
             )
             for name in protected:
                 self.list_edit_fields.pop(name, None)
+        check_import_formats(owner, self.import_formats)
+        self.import_lookups = relation_lookups(self)
+        self.import_upsert_fields = self._resolve_import_upsert_fields()
         self.edit_schema: type[BaseModel] = build_schema(self._source, self.edit_fields)
         if (self.can_restore or self.can_reverse) and not self.audit_fields:
             raise ValueError(f"{owner}: recovery requires audit_fields")
@@ -583,6 +591,29 @@ class ModelView[T]:
                 raise ValueError(f"{owner}: {name!r} overlaps a CSV match or update column")
             update.append(field)
         return tuple(keys), tuple(update)
+
+    def _resolve_import_upsert_fields(self) -> tuple[Field | RelationField, ...]:
+        if not self.import_upsert:
+            return ()
+        owner = type(self).__name__
+        create = {field.name: field for field in self.import_fields}
+        if not self.import_match_fields or any(
+            name not in create for name in self.import_match_fields
+        ):
+            raise ValueError(f"{owner}: import_upsert requires writable create match columns")
+        if set(self.import_match_fields).intersection(self.import_relation_keys):
+            raise ValueError(f"{owner}: import_upsert match columns cannot use related key lookups")
+        keys = tuple(create[name] for name in self.import_match_fields)
+        common = tuple(f for f in self.import_update_fields if f.name in create)
+        if not common:
+            raise ValueError(f"{owner}: import_upsert requires shared create and update columns")
+        names = {f.name for f in (*keys, *common)}
+        for name, info in self.import_schema.model_fields.items():
+            if info.is_required() and name not in names:
+                raise ValueError(
+                    f"{owner}: import_upsert must include required create field {name!r}"
+                )
+        return (*keys, *(create[f.name] for f in common))
 
     def _resolve_form_field(self, item: str | Field | ExtraField | FileField) -> FormControl:
         if isinstance(item, ExtraField):
@@ -971,6 +1002,7 @@ class ModelView[T]:
     def allows_import(self, request: Request) -> bool:
         return (
             bool(self.import_fields)
+            and bool(self.import_formats)
             and self.allows_operation(request, "create")
             and any(
                 self._field_editable(request, "create", field.name) for field in self.import_fields
@@ -980,11 +1012,28 @@ class ModelView[T]:
     def allows_import_update(self, request: Request) -> bool:
         return (
             bool(self.import_update_fields)
+            and bool(self.import_formats)
             and self.allows_operation(request, "edit")
             and all(self._query_field_allowed(name) for name in self.import_match_fields)
             and any(
                 self._potentially_editable("edit", field.name)
                 for field in self.import_update_fields
+            )
+        )
+
+    def allows_import_upsert(self, request: Request) -> bool:
+        return (
+            bool(self.import_upsert_fields)
+            and self.allows_import(request)
+            and self.allows_import_update(request)
+            and all(
+                self._field_editable(request, "create", name) for name in self.import_match_fields
+            )
+            and any(
+                f.name not in self.import_match_fields
+                and self._field_editable(request, "create", f.name)
+                and self._potentially_editable("edit", f.name)
+                for f in self.import_upsert_fields
             )
         )
 

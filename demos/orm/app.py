@@ -347,6 +347,7 @@ class TaskView(DemoPermissions, ModelView[Task]):
     default_list_preset = "open"
     export_formats = ("csv", "xlsx")
     export_columns = ("id", *list_columns)
+    import_formats = ("csv", "xlsx")
     import_columns = ("title", "project", "status", "priority", "due_date", "assignee")
     import_match_fields = ("id",)
     import_update_columns = ("title", "status", "priority", "due_date", "assignee")

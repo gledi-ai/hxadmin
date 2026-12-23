@@ -2,7 +2,7 @@
 
 Admin interface for FastAPI and async SQLAlchemy 2.0+, built with Jinja2, htmx, Alpine.js and Tailwind CSS.
 
-List, detail, create, edit and delete from class attributes, with search, sort, pagination, per-column and advanced filters, row and bulk actions, custom pages, declarative dashboards, CSV import, CSV / Excel export and light / dark themes. Async only and fully typed.
+List, detail, create, edit and delete from class attributes, with search, sort, pagination, per-column and advanced filters, row and bulk actions, custom pages, declarative dashboards, CSV / Excel import and export and light / dark themes. Async only and fully typed.
 
 ## Install
 
@@ -45,7 +45,7 @@ To try audit history, edit a task in the ORM demo, a stock move in the inventory
 
 To try [change approvals](docs/approvals.md), request a task due-date change as `grace@example.com`, then review it as `ada@example.com` in **Tasks → Change requests**. Both accounts use the password `demo`.
 
-In the ORM demo, open **Tasks → Update from CSV** to preview and apply changes to existing tasks. Follow the [CSV update walkthrough](docs/import.md#try-it-in-the-demo) for a sample file.
+In the ORM demo, open **Tasks → Update from file** to map CSV or Excel columns and preview changes. The inventory demo also supports combined product imports and natural-key lookups for stock moves. Follow the [import walkthrough](docs/import.md#try-it-in-the-demo) for sample files.
 
 ## Development
 

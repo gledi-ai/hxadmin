@@ -268,6 +268,13 @@ def test_csv_confirm_revalidates_later_row_and_rolls_back_earlier_history(
     assert "Second post" in client.get("/admin/post/2").text
     for pk in (1, 2):
         assert "No changes recorded" in client.get(f"/admin/post/_history/{pk}").text
+    blocked_preview = preview(
+        client, POST_IMPORT, data, update=True, **{"X-Blocked-Title": "Second change"}
+    )
+    assert blocked_preview.status_code == 422
+    assert "Current: Second post" in blocked_preview.text
+    assert "Submitted: Second change" in blocked_preview.text
+    assert "This title is reserved." in blocked_preview.text
 
 
 def test_policy_applies_to_core_table_models(policy_admin: tuple[TestClient, PolicyCalls]) -> None:

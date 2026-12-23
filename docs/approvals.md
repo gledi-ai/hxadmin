@@ -50,7 +50,7 @@ Both participants need current view and edit permission, record edit permission,
 
 When [change reversal](audit.md#reverse-a-change) is enabled, a historical change to an approval field can be submitted from the History tab. Any other fields included in that reversal are part of the same request. The review shows the source audit entry and the complete proposed change. Reversal permissions and the preview baseline are rechecked on approval.
 
-Fields requiring approval appear read-only in existing-record forms and inlines. They are excluded from list-cell edits and CSV update columns. Create forms and CSV creates apply their ordinary create permissions and validation. Custom actions, custom pages, application save hooks, and direct database writes are application code. Apply your business rules to any of those paths that can write the protected fields.
+Fields requiring approval appear read-only in existing-record forms and inlines. They are excluded from list-cell edits and import update columns. Create forms and imported creates apply their ordinary create permissions and validation. Custom actions, custom pages, application save hooks, and direct database writes are application code. Apply your business rules to any of those paths that can write the protected fields.
 
 ## Validation and conflicts
 

@@ -11,7 +11,7 @@ from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TextIO, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from anyio import CancelScope
+from anyio import CancelScope, to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, inspect, select
@@ -42,7 +42,7 @@ from hxadmin.concurrency import (
 )
 from hxadmin.deletion import DeletionImpact, deletion_impact
 from hxadmin.deps import Database
-from hxadmin.export import CSV_MEDIA_TYPE, export_response
+from hxadmin.export import CSV_MEDIA_TYPE, XLSX_MEDIA_TYPE, export_response, xlsx_bytes
 from hxadmin.field_choices import (
     ChoiceContext,
     FieldChoices,
@@ -85,16 +85,24 @@ from hxadmin.forms import (
 from hxadmin.i18n import gettext as _
 from hxadmin.i18n import ngettext
 from hxadmin.import_csv import (
-    MAX_ROWS,
-    CsvImportError,
     CsvRow,
+    ImportPlan,
     check_import_access,
     current_update_values,
     import_fields_for,
-    import_payload,
-    parse_import,
-    template_bytes,
+    mapped_rows,
+    plan_import,
     update_target,
+    validate_import_row,
+    validate_match,
+)
+from hxadmin.import_files import (
+    MAX_COLUMNS,
+    MAX_ROWS,
+    CsvImportError,
+    import_payload,
+    read_dataset,
+    template_bytes,
 )
 from hxadmin.inlines import (
     InlineChange,
@@ -1917,9 +1925,18 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             created=True,
         )
 
-    def _import_view(request: Request, identity: str, *, update: bool) -> ModelView[Any]:
+    def _import_view(
+        request: Request, identity: str, *, update: bool, upsert: bool
+    ) -> ModelView[Any]:
         view = _view(admin, request, identity)
-        allowed = view.allows_import_update(request) if update else view.allows_import(request)
+        if update and upsert:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+        if upsert:
+            allowed = view.allows_import_upsert(request)
+        elif update:
+            allowed = view.allows_import_update(request)
+        else:
+            allowed = view.allows_import(request)
         if not allowed:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         return view
@@ -1929,9 +1946,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         view: ModelView[Any],
         *,
         update: bool,
+        upsert: bool,
         columns: Sequence[str] = (),
         rows: Sequence[CsvRow] = (),
         payload: str = "",
+        source_columns: Sequence[str] = (),
+        mapping: Sequence[str] = (),
         error: str = "",
     ) -> HTMLResponse:
         invalid = bool(error) or any(row.errors for row in rows)
@@ -1943,8 +1963,12 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 "columns": columns,
                 "rows": rows,
                 "payload": payload,
+                "source_columns": source_columns,
+                "mapping": mapping,
+                "mapping_fields": import_fields_for(view, request, update=update, upsert=upsert),
                 "error": error,
                 "update": update,
+                "upsert": upsert,
                 "max_rows": MAX_ROWS,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if invalid else status.HTTP_200_OK,
@@ -1953,163 +1977,255 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         return response
 
     @router.get("/{identity}/_import/template", name="import_template")
-    async def import_template(request: Request, identity: str, update: bool = False) -> Response:
-        view = _import_view(request, identity, update=update)
-        fields = import_fields_for(view, request, update=update)
-        filename = "update-template.csv" if update else "import-template.csv"
+    async def import_template(
+        request: Request,
+        identity: str,
+        update: bool = False,
+        upsert: bool = False,
+        format: Literal["csv", "xlsx"] = "csv",
+    ) -> Response:
+        view = _import_view(request, identity, update=update, upsert=upsert)
+        if format not in view.import_formats:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        fields = import_fields_for(view, request, update=update, upsert=upsert)
+        columns = tuple(field.name for field in fields)
+        stem = "update-template" if update else "upsert-template" if upsert else "import-template"
+        if format == "xlsx":
+            content = await to_thread.run_sync(xlsx_bytes, view.name_plural, columns, [])
+            media_type = XLSX_MEDIA_TYPE
+        else:
+            content = template_bytes(columns)
+            media_type = CSV_MEDIA_TYPE
         return Response(
-            template_bytes(tuple(field.name for field in fields)),
-            media_type=CSV_MEDIA_TYPE,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{stem}.{format}"'},
         )
 
     @router.get("/{identity}/_import/upload", name="import_form", response_class=HTMLResponse)
-    async def import_form(request: Request, identity: str, update: bool = False) -> HTMLResponse:
+    async def import_form(
+        request: Request, identity: str, update: bool = False, upsert: bool = False
+    ) -> HTMLResponse:
         return _render_import(
-            request, _import_view(request, identity, update=update), update=update
+            request,
+            _import_view(request, identity, update=update, upsert=upsert),
+            update=update,
+            upsert=upsert,
         )
+
+    async def _prepare_import_row(
+        request: Request,
+        session: Database,
+        view: ModelView[Any],
+        plan: ImportPlan,
+        row: CsvRow,
+        seen: set[str],
+        seen_keys: set[tuple[Any, ...]],
+        *,
+        update: bool,
+        upsert: bool,
+        confirm: bool,
+    ) -> tuple[Any, _PreparedWrite | None]:
+        obj = None
+        if row.errors:
+            return None, None
+        prevalidated = row.update is not None
+        if update or upsert:
+            if not prevalidated:
+                validate_match(plan, row)
+                if row.errors:
+                    return None, None
+            if upsert:
+                key = tuple(row.values[name] for name in view.import_match_fields)
+                if key in seen_keys:
+                    raise FormError(_("This match key is already listed in the file."))
+                seen_keys.add(key)
+            obj = await update_target(
+                request, session, view, row, seen, confirm=confirm, upsert=upsert
+            )
+        row.update = obj is not None
+        check_import_access(request, view, obj, plan.columns, update=row.update)
+        if not prevalidated:
+            await validate_import_row(admin, request, session, view, plan, row, update=row.update)
+        if row.errors:
+            return obj, None
+        fields = view.import_update_fields if row.update else view.import_fields
+        submitted_fields = [field for field in fields if field.name in plan.columns]
+        values = {
+            field.name: row.values[field.name]
+            for field in submitted_fields
+            if field.name in row.values
+        }
+        if row.update and not confirm:
+            row.current = await session.run_sync(
+                lambda _, target, record: current_update_values(view, record, target), obj, row
+            )
+            for field in submitted_fields:
+                if not view._field_visible(request, "view", field.name, obj):
+                    row.current.pop(field.name, None)
+                elif isinstance(field, RelationField) and row.current.get(field.name) is not None:
+                    if not isinstance(session, AsyncSession):
+                        raise RuntimeError("Relationship preview requires an ORM session")
+                    try:
+                        await resolve_relation(
+                            admin, request, session, field, row.current[field.name]
+                        )
+                    except LookupError:
+                        row.current[field.name] = "Unavailable"
+        relation_scopes: dict[str, Select[Any]] | None = None
+        if view.field_choices:
+            resolved = await resolve_forwarded_values(
+                admin,
+                request,
+                session,
+                view=view,
+                operation="import",
+                fields=submitted_fields,
+                specs=view.field_choices,
+                order=view._choice_order,
+                record=obj,
+                submitted=values,
+                validate_submitted=True,
+            )
+            if resolved.errors:
+                row.errors = resolved.errors
+                return obj, None
+            relation_scopes = resolved.relation_scopes
+        if isinstance(session, AsyncConnection):
+            if not confirm:
+                table_view = cast(TableView[Any], view)
+                view.validate_write(
+                    request,
+                    view._mapped_record(obj),
+                    WriteProposal(
+                        values=table_view._column_values(values),
+                        extra={},
+                        files={},
+                    ),
+                )
+            prepared = None
+        elif confirm or _has_write_policy(view):
+            prepared = await _prepare_write(
+                request,
+                session,
+                view,
+                obj,
+                values,
+                submitted_fields,
+                relation_scopes=relation_scopes,
+            )
+        else:
+            prepared = None
+            for field in submitted_fields:
+                if isinstance(field, RelationField) and field.name in values:
+                    try:
+                        if relation_scopes is not None and field.name in relation_scopes:
+                            await _relation_value(
+                                session, relation_scopes[field.name], field, values[field.name]
+                            )
+                        else:
+                            await resolve_relation(
+                                admin, request, session, field, values[field.name]
+                            )
+                    except LookupError:
+                        row.errors.fields[field.name] = _("Unknown selection.")
+        return obj, prepared
 
     async def _commit_import(
         request: Request,
         session: Database,
         view: ModelView[Any],
-        columns: list[str],
+        plan: ImportPlan,
         rows: list[CsvRow],
         *,
         update: bool,
+        upsert: bool,
     ) -> Response:
         actor_id = None
         if audit is not None and view.audit_fields:
             actor_id = await session.run_sync(lambda _: audit.actor_id(request.state.hxadmin_user))
         active_row: CsvRow | None = None
         committing = False
-        fields = view.import_update_fields if update else view.import_fields
-        submitted_fields = [field for field in fields if field.name in columns]
-        use_policy = _has_write_policy(view)
         seen: set[str] = set()
+        seen_keys: set[tuple[Any, ...]] = set()
         try:
-            with guard_commit(session, operation="a CSV import"):
+            operation = "an import" if upsert or "xlsx" in view.import_formats else "a CSV import"
+            with guard_commit(session, operation=operation):
                 for row in rows:
                     active_row = row
-                    if isinstance(session, AsyncConnection):
-                        obj = (
-                            await update_target(request, session, view, row, seen, confirm=True)
-                            if update
-                            else None
+                    obj, prepared = await _prepare_import_row(
+                        request,
+                        session,
+                        view,
+                        plan,
+                        row,
+                        seen,
+                        seen_keys,
+                        update=update,
+                        upsert=upsert,
+                        confirm=True,
+                    )
+                    if row.errors:
+                        raise FormError(
+                            _("Correct the highlighted rows and upload the file again.")
                         )
-                        check_import_access(request, view, obj, columns, update=update)
+                    created = obj is None
+                    if isinstance(session, AsyncConnection):
+                        fields = view.import_fields if created else view.import_update_fields
                         values = {
                             field.name: row.values[field.name]
-                            for field in submitted_fields
+                            for field in fields
                             if field.name in row.values
                         }
-                        if view.field_choices:
-                            resolved_csv = await resolve_forwarded_values(
-                                admin,
-                                request,
-                                session,
-                                view=view,
-                                operation="import",
-                                fields=submitted_fields,
-                                specs=view.field_choices,
-                                order=view._choice_order,
-                                record=obj,
-                                submitted=values,
-                                validate_submitted=True,
-                            )
-                            if resolved_csv.errors:
-                                fname, msg = next(iter(resolved_csv.errors.fields.items()))
-                                raise FormError(msg, field=fname)
                         try:
-                            await _write_table(
+                            saved = await _write_table(
                                 request, session, cast(TableView[Any], view), obj, values
                             )
                         except StarletteHTTPException as exc:
                             if exc.status_code not in (403, 404):
                                 raise
                             raise FormError(_("No accessible record matches this row.")) from exc
+                        if upsert and created:
+                            seen.add(view.pk_of(saved))
                         continue
                     before: Snapshot = {}
-                    if update:
-                        obj = await update_target(request, session, view, row, seen, confirm=True)
-                        if actor_id is not None:
-                            before = await session.run_sync(
-                                lambda _, target: snapshot(target, view.audit_fields), obj
-                            )
-                    else:
+                    if created:
                         obj = view.model()
-                    check_import_access(
-                        request, view, obj if update else None, columns, update=update
-                    )
-                    import_rel_scopes: dict[str, Select[Any]] | None = None
-                    if view.field_choices:
-                        resolved_orm_csv = await resolve_forwarded_values(
-                            admin,
-                            request,
-                            session,
-                            view=view,
-                            operation="import",
-                            fields=submitted_fields,
-                            specs=view.field_choices,
-                            order=view._choice_order,
-                            record=obj if update else None,
-                            submitted=row.values,
-                            validate_submitted=True,
+                    elif actor_id is not None:
+                        before = await session.run_sync(
+                            lambda _, target: snapshot(target, view.audit_fields), obj
                         )
-                        import_rel_scopes = resolved_orm_csv.relation_scopes
-                        if resolved_orm_csv.errors:
-                            fname, msg = next(iter(resolved_orm_csv.errors.fields.items()))
-                            raise FormError(msg, field=fname)
-                    if use_policy:
-                        prepared = await _prepare_write(
-                            request,
-                            session,
-                            view,
-                            obj if update else None,
-                            row.values,
-                            fields,
-                            relation_scopes=import_rel_scopes,
-                        )
-                        prepared.assignments.apply(obj)
-                    else:
-                        try:
-                            await apply(
-                                admin,
-                                request,
-                                session,
-                                view,
-                                obj,
-                                row.values,
-                                fields,
-                                relation_scopes=import_rel_scopes,
-                            )
-                        except LookupError as exc:
-                            raise FormError(_("Unknown selection."), field=str(exc)) from exc
-                    if not update:
+                    if prepared is None:
+                        raise RuntimeError("Import assignments were not prepared")
+                    prepared.assignments.apply(obj)
+                    if created:
                         session.add(obj)
                     transaction = session.get_transaction()
-                    await view.on_save(request, session, obj, created=not update)
+                    await view.on_save(request, session, obj, created=created)
                     if session.get_transaction() is not transaction:
-                        raise RuntimeError("Leave transaction control for CSV imports to hxadmin")
+                        raise RuntimeError("Leave transaction control for imports to hxadmin")
                     await session.flush()
-                    await _audit_save(
-                        session, view, obj, view.pk_of(obj), actor_id, before, created=not update
-                    )
+                    pk = view.pk_of(obj)
+                    if upsert and created:
+                        seen.add(pk)
+                    await _audit_save(session, view, obj, pk, actor_id, before, created=created)
             committing = True
             await session.commit()
         except (IntegrityError, DataError, FormError) as exc:
             await _rollback(request, session)
-            errors = _save_errors(exc, submitted_fields if use_policy else view.writable_fields)
+            errors = _save_errors(exc, view.writable_fields)
             message = _("No records were updated.") if update else _("No records were imported.")
             if active_row is not None and not committing:
-                active_row.errors = errors
+                if not active_row.errors:
+                    active_row.errors = errors
             elif errors.form:
                 message = errors.form
             return _render_import(
                 request,
                 view,
                 update=update,
-                columns=columns,
+                upsert=upsert,
+                columns=plan.columns,
                 rows=rows,
                 error=message,
             )
@@ -2123,127 +2239,110 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             else ngettext("Imported %(num)s record.", "Imported %(num)s records.", count, num=count)
         )
         return admin.redirect(
-            request,
-            admin.url(request, f"/{view.identity}/"),
-            toast=Toast(message),
+            request, admin.url(request, f"/{view.identity}/"), toast=Toast(message)
         )
 
     async def _handle_import(
-        request: Request, identity: str, session: Database, *, confirm: bool, update: bool
+        request: Request,
+        identity: str,
+        session: Database,
+        *,
+        confirm: bool,
+        update: bool,
+        upsert: bool,
+        mapping_step: bool = False,
     ) -> Response:
-        view = _import_view(request, identity, update=update)
+        view = _import_view(request, identity, update=update, upsert=upsert)
         try:
-            data = await import_payload(request, confirm=confirm)
-            columns, rows = parse_import(view, data, update=update, request=request)
+            upload = await import_payload(request, encoded=confirm or mapping_step)
+            if upload.format not in view.import_formats:
+                raise CsvImportError(_("This file format is not enabled for this view."))
+            source_columns, source_rows = await to_thread.run_sync(
+                read_dataset, upload.data, upload.format
+            )
         except CsvImportError as exc:
-            return _render_import(request, view, update=update, error=str(exc))
+            return _render_import(request, view, update=update, upsert=upsert, error=str(exc))
+        payload = b64encode(upload.data).decode("ascii")
+        if upload.map_columns and not (confirm or mapping_step):
+            if len(source_columns) > MAX_COLUMNS:
+                return _render_import(
+                    request,
+                    view,
+                    update=update,
+                    upsert=upsert,
+                    error=_("Map up to %(limit)s columns at a time.", limit=MAX_COLUMNS),
+                )
+            names = {f.name for f in import_fields_for(view, request, update=update, upsert=upsert)}
+            mapping = [column if column in names else "" for column in source_columns]
+            return _render_import(
+                request,
+                view,
+                update=update,
+                upsert=upsert,
+                source_columns=source_columns,
+                mapping=mapping,
+                payload=payload,
+            )
+        try:
+            if mapping_step and upload.mapping is None:
+                raise CsvImportError(_("Map each uploaded column to a field or ignore it."))
+            columns, rows = mapped_rows(source_columns, source_rows, upload.mapping)
+            plan = plan_import(view, request, columns, update=update, upsert=upsert)
+            if not rows:
+                raise CsvImportError(_("Add at least one record below the header."))
+        except CsvImportError as exc:
+            return _render_import(
+                request,
+                view,
+                update=update,
+                upsert=upsert,
+                error=str(exc),
+                source_columns=source_columns if mapping_step else (),
+                mapping=upload.mapping or (),
+                payload=payload if mapping_step else "",
+            )
+        if not upsert and not set(columns).intersection(view.import_lookups):
+            for row in rows:
+                if not row.errors:
+                    await validate_import_row(
+                        admin, request, session, view, plan, row, update=update
+                    )
+                    row.update = update
         if confirm:
             if any(row.errors for row in rows):
-                return _render_import(request, view, update=update, columns=columns, rows=rows)
-            return await _commit_import(request, session, view, columns, rows, update=update)
-
-        fields = view.import_update_fields if update else view.import_fields
-        relations = [field for field in fields if isinstance(field, RelationField)]
-        submitted_fields = [field for field in fields if field.name in columns]
-        use_policy = _has_write_policy(view)
+                return _render_import(
+                    request, view, update=update, upsert=upsert, columns=columns, rows=rows
+                )
+            return await _commit_import(
+                request, session, view, plan, rows, update=update, upsert=upsert
+            )
         seen: set[str] = set()
+        seen_keys: set[tuple[Any, ...]] = set()
         for row in rows:
-            obj = None
-            if update and not row.errors:
-                try:
-                    obj = await update_target(request, session, view, row, seen, confirm=False)
-                    check_import_access(request, view, obj, columns, update=True)
-                    row.current = await session.run_sync(
-                        lambda _, target, record: current_update_values(view, record, target),
-                        obj,
-                        row,
-                    )
-                except FormError as exc:
-                    row.errors = FormErrors(form=exc.message)
-                    continue
-            if not update and not row.errors:
-                try:
-                    check_import_access(request, view, None, columns, update=False)
-                except FormError as exc:
-                    row.errors = _save_errors(exc, submitted_fields)
-            preview_rel_scopes: dict[str, Select[Any]] | None = None
-            if not row.errors and view.field_choices:
-                resolved_preview = await resolve_forwarded_values(
-                    admin,
+            try:
+                await _prepare_import_row(
                     request,
                     session,
-                    view=view,
-                    operation="import",
-                    fields=submitted_fields,
-                    specs=view.field_choices,
-                    order=view._choice_order,
-                    record=obj,
-                    submitted=row.values,
-                    validate_submitted=True,
+                    view,
+                    plan,
+                    row,
+                    seen,
+                    seen_keys,
+                    update=update,
+                    upsert=upsert,
+                    confirm=False,
                 )
-                preview_rel_scopes = resolved_preview.relation_scopes
-                if resolved_preview.errors:
-                    row.errors = resolved_preview.errors
-            prepared_for_policy = use_policy and not row.errors
-            if prepared_for_policy:
-                try:
-                    if isinstance(session, AsyncConnection):
-                        table_view = cast(TableView[Any], view)
-                        values = {
-                            field.name: row.values[field.name]
-                            for field in submitted_fields
-                            if field.name in row.values
-                        }
-                        view.validate_write(
-                            request,
-                            view._mapped_record(obj),
-                            WriteProposal(
-                                values=table_view._column_values(values), extra={}, files={}
-                            ),
-                        )
-                    else:
-                        await _prepare_write(
-                            request,
-                            session,
-                            view,
-                            obj,
-                            row.values,
-                            fields,
-                            relation_scopes=preview_rel_scopes,
-                        )
-                except FormError as exc:
-                    row.errors = _save_errors(exc, submitted_fields)
-            if isinstance(session, AsyncConnection):
-                continue
-            for field in relations:
-                if (
-                    not prepared_for_policy
-                    and field.name in row.values
-                    and field.name not in row.errors.fields
-                ):
-                    try:
-                        if preview_rel_scopes is not None and field.name in preview_rel_scopes:
-                            await _relation_value(
-                                session,
-                                preview_rel_scopes[field.name],
-                                field,
-                                row.values[field.name],
-                            )
-                        else:
-                            await resolve_relation(
-                                admin, request, session, field, row.values[field.name]
-                            )
-                    except LookupError:
-                        row.errors.fields[field.name] = "Unknown selection."
-                current = row.current.get(field.name)
-                if current is not None:
-                    try:
-                        await resolve_relation(admin, request, session, field, current)
-                    except LookupError:
-                        row.current[field.name] = "Unavailable"
-        payload = "" if any(row.errors for row in rows) else b64encode(data).decode("ascii")
+            except FormError as exc:
+                row.errors = _save_errors(exc, plan.fields)
         return _render_import(
-            request, view, update=update, columns=columns, rows=rows, payload=payload
+            request,
+            view,
+            update=update,
+            upsert=upsert,
+            columns=columns,
+            rows=rows,
+            payload="" if any(row.errors for row in rows) else payload,
+            mapping=upload.mapping or (),
         )
 
     @router.post("/{identity}/_import/upload", name="import_preview")
@@ -2252,8 +2351,29 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         identity: str,
         session: Annotated[Database, Depends(admin.current_database)],
         update: bool = False,
+        upsert: bool = False,
     ) -> Response:
-        return await _handle_import(request, identity, session, confirm=False, update=update)
+        return await _handle_import(
+            request, identity, session, confirm=False, update=update, upsert=upsert
+        )
+
+    @router.post("/{identity}/_import/map", name="import_mapping")
+    async def import_mapping(
+        request: Request,
+        identity: str,
+        session: Annotated[Database, Depends(admin.current_database)],
+        update: bool = False,
+        upsert: bool = False,
+    ) -> Response:
+        return await _handle_import(
+            request,
+            identity,
+            session,
+            confirm=False,
+            update=update,
+            upsert=upsert,
+            mapping_step=True,
+        )
 
     @router.post("/{identity}/_import/confirm", name="import_confirm")
     async def import_confirm(
@@ -2261,8 +2381,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         identity: str,
         session: Annotated[Database, Depends(admin.current_database)],
         update: bool = False,
+        upsert: bool = False,
     ) -> Response:
-        return await _handle_import(request, identity, session, confirm=True, update=update)
+        return await _handle_import(
+            request, identity, session, confirm=True, update=update, upsert=upsert
+        )
 
     def _related_field(request: Request, view: ModelView[Any], rel: str) -> RelationField:
         if not view.allows_operation(request, "view"):

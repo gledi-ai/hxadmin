@@ -28,7 +28,7 @@ hxadmin uses the first available match.
 2. The browser's `Accept-Language` header, honoring its preference weights. Locale matches are case-insensitive and can drop subtags. A preference for `fr-CA`, for example, matches the shipped `fr` locale.
 3. The configured default. This must be a shipped locale. An unsupported value raises `ValueError` when you construct `HxAdmin`.
 
-`admin.get_locale(request)` returns the locale for the current request. Full pages and htmx fragments use it for built-in labels, validation messages, and feedback. French uses localized dates and numbers in the UI. Date inputs submit ISO values in either language. CSV import and export use the same field names and data formats across locales.
+`admin.get_locale(request)` returns the locale for the current request. Full pages and htmx fragments use it for built-in labels, validation messages, and feedback. French uses localized dates and numbers in the UI. Date inputs submit ISO values in either language. CSV and Excel import and export use the same field names and data formats across locales.
 
 Model names, field labels, custom action messages, and login errors supplied by your application use the text you provide. Use `admin.get_locale(request)` to select your application's translations when building a custom page or action response.
 

@@ -103,7 +103,7 @@ class TaskView(ModelView[Task]):
   - `request` and `user` (`request.state.hxadmin_user`),
   - `database` (`AsyncSession` on `ModelView`, `AsyncConnection` on `TableView`),
   - `operation` (`"create"`, `"edit"`, `"action"`, or `"import"`),
-  - `record` (the persisted record on edit, row actions, list-cell edits, approvals, or CSV updates; `None` on create or bulk actions),
+  - `record` (the persisted record on edit, row actions, list-cell edits, approvals, or import updates; `None` on create or bulk actions),
   - `forwarded` (read-only mapping of controlling values keyed by their forwarded names),
   - `parent` (`WriteParent` in inline and related-create forms, or `None`),
   - `search` (search query string during searchable lookups).
@@ -123,7 +123,7 @@ Cyclic dependencies are rejected at registration. When a controlling field chang
 - In inline forms (`form_inlines`) and related creation (`related_create`), a child field forwarding its parent-bound relationship (such as `"project"` on `TaskView` inside `ProjectView`) automatically receives the parent record's key on the server. Use `ForwardField("members", from_parent=True)` to react to unsaved parent form values in inline rows as well.
 - `field_choices` integrates with [`field_permissions`](views.md#permissions-per-field): hidden or read-only dependent fields deny lookup and options requests with 403 and skip choice validation. Non-editable controlling fields (hidden, read-only, excluded, or parent-bound) are always resolved server-side from the persisted record or parent and never trust client-forwarded values.
 - Forwarded relationship keys are verified against their target `get_query` scope before being passed to dependent callbacks.
-- Server-side enforcement applies to model create and edit forms, inline child rows, related creation, [action forms](actions.md#action-forms), [list-cell editing](lists.md#inline-editing), CSV import and update preview/confirmation, change approval requests and decisions, and audit recovery.
+- Server-side enforcement applies to model create and edit forms, inline child rows, related creation, [action forms](actions.md#action-forms), [list-cell editing](lists.md#inline-editing), data import preview/confirmation, change approval requests and decisions, and audit recovery.
 
 Try this in the ORM demo (`make demo`) under **Tasks** (changing **Project** refreshes and validates **Assignee**, and changing **Status** updates **Priority**; **Reassign** uses dependent pickers in an action dialog) and in the Core tables demo (`make demo/tables`) at `/core-admin/` where **Currency** queries `exchange_rates` over `AsyncConnection`.
 
@@ -164,7 +164,7 @@ Save this partial as `widgets/tags.html` in the directory passed to `HxAdmin(tem
 - The widget submits one text value under `control_name`, which includes the row prefix in inline forms. Set the input's ID to `control_id` to connect it to hxadmin's label. hxadmin renders the label, help text, and field error around the partial.
 - On initial render, `value` contains the field's initial value. On a rejected submission, it contains the submitted text, with a blank nullable field represented as `None`.
 - `parse` optionally converts the submitted text before hxadmin applies the field type. For JSON, return a Python JSON value such as a list or dict. `validate` optionally checks the typed value. Either callback can raise `ValueError` with a message to show on the field. Missing values and nulls follow the field's usual default and required rules.
-- The widget applies to create and edit forms, including inline child forms and forms opened from related tabs. CSV import uses the column's usual CSV format. Put rules that also apply to CSV in `on_save`. Use a built-in widget for list-cell editing.
+- The widget applies to create and edit forms, including inline child forms and forms opened from related tabs. Data import uses the column's usual input format. Put rules that also apply to data imports in `on_save`. Use a built-in widget for list-cell editing.
 
 ## Organizing forms
 
@@ -229,7 +229,7 @@ Install `hxadmin[images]` to use `ImageField`. It checks that the upload is an A
 
 The edit form links to the current file for users with edit permission and access to the record. Leaving the file picker empty keeps the existing file. Choose a new file to replace it or use **Remove existing file** to clear a nullable field. The same controls work in inline forms. If validation fails, select the upload again before resubmitting.
 
-hxadmin discards new uploads after a failed save and deletes replaced or cleared files after the database commit. Give each field and record its own storage key. The application owns cleanup for record deletion, cascades, and changes made outside these forms. Optional file fields can coexist with CSV import. Leave their keys out of `import_columns` so imported rows use the column default or `NULL`.
+hxadmin discards new uploads after a failed save and deletes replaced or cleared files after the database commit. Give each field and record its own storage key. The application owns cleanup for record deletion, cascades, and changes made outside these forms. Optional file fields can coexist with data import. Leave their keys out of `import_columns` so imported rows use the column default or `NULL`.
 
 For another backend, implement the async `FileStorage` protocol. `save(filename, content)` returns a fresh key, `read(key)` returns bytes and raises `FileNotFoundError` for missing objects, and `delete(key)` is idempotent. Put a filename in the final segment of the key if you want the edit and download controls to display it. A failed `save` must clean up any partial object.
 
@@ -282,7 +282,7 @@ class UserView(ModelView[User]):
 
 An empty optional field yields `None`. A checkbox yields `True` or `False`, and a required checkbox must be checked. Set `required=True` to require a field on both create and edit. An `"enum"` field takes `choices` as `(value, label)` pairs. Password inputs preserve surrounding whitespace and appear blank after a validation error.
 
-`on_save_form` runs after the mapped fields are applied and before the existing `on_save` hook. It also runs for inline rows and records created from a related tab, using the submitted values for that record. hxadmin writes mapped values to the object and leaves any use of `extra` to your hook. CSV import uses mapped fields and calls `on_save`. Put rules that must also apply during import in `on_save`.
+`on_save_form` runs after the mapped fields are applied and before the existing `on_save` hook. It also runs for inline rows and records created from a related tab, using the submitted values for that record. hxadmin writes mapped values to the object and leaves any use of `extra` to your hook. Data import uses mapped fields and calls `on_save`. Put rules that must also apply during import in `on_save`.
 
 ## Editing related records inline
 
@@ -360,7 +360,7 @@ class TaskView(ModelView[Task]):
 - `proposal.files` maps each file field with a change to `"upload"`, `"replace"`, or `"remove"`. Use file validators for checks that need the filename or contents.
 - `proposal.parent` describes the server-supplied parent context for a related or inline write. It has the parent-side `relationship` name, a `record` when the parent already exists, and the parent's proposed `values` when the submission writes it too.
 
-The hook runs on standalone and related forms, inline child forms, list-cell edits, and [CSV imports](import.md#validating-proposed-writes). Keep the hook synchronous and free of side effects. Read the loaded record and proposal and raise `FormError` to display a field or form error. A rejected inline write prevents the form from starting save hooks or file storage work. Use `on_save` for application-owned mutations after authorization.
+The hook runs on standalone and related forms, inline child forms, list-cell edits, and [data imports](import.md#validating-proposed-writes). Keep the hook synchronous and free of side effects. Read the loaded record and proposal and raise `FormError` to display a field or form error. A rejected inline write prevents the form from starting save hooks or file storage work. Use `on_save` for application-owned mutations after authorization.
 
 ## Saving
 
@@ -415,7 +415,7 @@ class TaskView(ModelView[Task]):
 
 When a saved value has changed, hxadmin returns 409 and keeps the submitted draft alongside the current saved values. Review the draft and choose **Save reviewed changes** when ready. hxadmin checks for changes again before saving the row and writing the audit entry. Missing or outdated baselines also prompt a review, so refresh any edit forms opened before enabling this setting.
 
-The check covers the editable scalar values, local foreign keys, and file references on the edited row. A list-cell editor checks its own value. If your mapper uses `version_id_col`, hxadmin includes it in both editors' checks and keeps it out of generated input fields. Table-first and imperatively mapped models use the same checks, and a schema change is optional. Child rows edited inline, relationship collections, CSV updates, deletes, and custom actions have their own write paths.
+The check covers the editable scalar values, local foreign keys, and file references on the edited row. A list-cell editor checks its own value. If your mapper uses `version_id_col`, hxadmin includes it in both editors' checks and keeps it out of generated input fields. Table-first and imperatively mapped models use the same checks, and a schema change is optional. Child rows edited inline, relationship collections, import updates, deletes, and custom actions have their own write paths.
 
 Use a transactional PostgreSQL or SQLite (`aiosqlite`) session. PostgreSQL needs a row-lockable view query. SQLite uses a database write transaction or detects conflicts when an existing read transaction tries to write. Leave transaction control to hxadmin in save hooks. If you replace the edit templates, include the hidden input using the `baseline_input` and `edit_baseline` template variables when a baseline is present.
 

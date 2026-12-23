@@ -31,6 +31,10 @@ msgid "%(field)s contains"
 msgstr "%(field)s contient"
 
 #, python-format
+msgid "%(field)s: look up by %(key)s"
+msgstr "%(field)s : rechercher par %(key)s"
+
+#, python-format
 msgid "%(model)s “%(label)s” created."
 msgstr "Création de %(model)s « %(label)s » terminée."
 
@@ -80,6 +84,9 @@ msgstr "Fichier CSV"
 msgid "CSV line"
 msgstr "Ligne du CSV"
 
+msgid "CSV or Excel file"
+msgstr "Fichier CSV ou Excel"
+
 msgid "Cancel"
 msgstr "Annuler"
 
@@ -118,9 +125,22 @@ msgstr "Choisissez un fichier CSV à importer."
 msgid "Choose a file of at most %(limit)s bytes."
 msgstr "Choisissez un fichier de %(limit)s octets maximum."
 
+msgid "Choose a file that is 1 MiB or smaller."
+msgstr "Choisissez un fichier de 1 Mio maximum."
+
+msgid "Choose a file to import."
+msgstr "Choisissez un fichier à importer."
+
 #, python-format
 msgid "Choose a file with one of these extensions: %(extensions)s."
 msgstr "Choisissez un fichier avec l’une de ces extensions : %(extensions)s."
+
+msgid ""
+"Choose a target field for each uploaded column. Ignore columns you do not"
+" want to import."
+msgstr ""
+"Choisissez un champ cible pour chaque colonne importée. Ignorez les "
+"colonnes que vous ne souhaitez pas importer."
 
 msgid "Choose a valid option."
 msgstr "Choisissez une option valide."
@@ -145,6 +165,70 @@ msgstr "Effacer"
 
 msgid "Clear selection"
 msgstr "Effacer la sélection"
+
+msgid "Create"
+msgstr "Créer"
+
+msgid "Create or update"
+msgstr "Créer ou mettre à jour"
+
+#, python-format
+msgid "Create or update %(models)s"
+msgstr "Créer ou mettre à jour : %(models)s"
+
+msgid "Download CSV template"
+msgstr "Télécharger le modèle CSV"
+
+msgid "Download Excel template"
+msgstr "Télécharger le modèle Excel"
+
+msgid "Empty header"
+msgstr "En-tête vide"
+
+msgid "Excel file"
+msgstr "Fichier Excel"
+
+msgid "File row"
+msgstr "Ligne du fichier"
+
+msgid "Ignore column"
+msgstr "Ignorer la colonne"
+
+msgid "Import data"
+msgstr "Importer des données"
+
+msgid "Map at least one column to a field."
+msgstr "Associez au moins une colonne à un champ."
+
+msgid "Map columns before preview"
+msgstr "Associer les colonnes avant l’aperçu"
+
+msgid "Map each field at most once."
+msgstr "Associez chaque champ une seule fois au maximum."
+
+msgid "Map each uploaded column to a field or ignore it."
+msgstr "Associez chaque colonne importée à un champ ou ignorez-la."
+
+#, python-format
+msgid "Map up to %(limit)s columns at a time."
+msgstr "Associez jusqu’à %(limit)s colonnes à la fois."
+
+msgid "Map uploaded columns"
+msgstr "Associer les colonnes importées"
+
+#, python-format
+msgid "Match records by %(fields)s. Unmatched keys create records."
+msgstr ""
+"Identifiez les enregistrements par %(fields)s. Les clés sans "
+"correspondance créent des enregistrements."
+
+msgid "No unique accessible related record matches this value."
+msgstr ""
+"Aucun enregistrement associé accessible et unique ne correspond à cette "
+"valeur."
+
+msgid "Operation"
+msgstr "Opération"
 
 #, python-format
 msgid "Select all %(count)s matching rows"
@@ -633,8 +717,26 @@ msgstr "Impossible de lire le fichier CSV vers la ligne %(line)s."
 msgid "The CSV file needs a header row."
 msgstr "Le fichier CSV doit comporter une ligne d’en-tête."
 
+msgid "The Excel workbook could not be read."
+msgstr "Impossible de lire le classeur Excel."
+
+msgid "The Excel workbook is too large to read."
+msgstr "Le classeur Excel est trop volumineux pour être lu."
+
+msgid "The Excel workbook needs a worksheet."
+msgstr "Le classeur Excel doit contenir une feuille de calcul."
+
+msgid "The Excel worksheet is too large to read."
+msgstr "La feuille de calcul Excel est trop volumineuse pour être lue."
+
+msgid "The Excel worksheet needs a header row."
+msgstr "La feuille de calcul Excel doit contenir une ligne d’en-tête."
+
 msgid "The change could not be saved."
 msgstr "Impossible d’enregistrer la modification."
+
+msgid "The column mapping could not be read."
+msgstr "Impossible de lire la correspondance des colonnes."
 
 msgid "The file could not be stored."
 msgstr "Impossible d’enregistrer le fichier."
@@ -649,6 +751,9 @@ msgid "The header contains unknown columns. Use the template's field names."
 msgstr ""
 "L’en-tête contient des colonnes inconnues. Utilisez les noms de champs du"
 " modèle."
+
+msgid "The header must contain plain column names."
+msgstr "L’en-tête doit contenir des noms de colonnes simples."
 
 msgid "The new record must belong to this related collection."
 msgstr "Le nouvel enregistrement doit appartenir à cette collection liée."
@@ -705,8 +810,17 @@ msgstr "Ce champ est obligatoire."
 msgid "This file changed. Reload the form and try again."
 msgstr "Ce fichier a changé. Rechargez le formulaire et réessayez."
 
+msgid "This file format is not enabled for this view."
+msgstr "Ce format de fichier n’est pas activé pour cette vue."
+
+msgid "This match key is already listed in the file."
+msgstr "Cette clé de correspondance figure déjà dans le fichier."
+
 msgid "This record is already listed in the CSV."
 msgstr "Cet enregistrement figure déjà dans le fichier CSV."
+
+msgid "This record is already listed in the file."
+msgstr "Cet enregistrement figure déjà dans le fichier."
 
 msgid "This request has already been reviewed."
 msgstr "Cette demande a déjà été examinée."
@@ -739,6 +853,9 @@ msgstr "Sélection inconnue."
 msgid "Up to %(limit)s records and 1 MiB per file."
 msgstr "Jusqu’à %(limit)s enregistrements et 1 Mio par fichier."
 
+msgid "Update"
+msgstr "Mettre à jour"
+
 #, python-format
 msgid "Update %(models)s"
 msgstr "Mettre à jour : %(models)s"
@@ -757,6 +874,9 @@ msgstr[2] "Mettre à jour %(num)s enregistrements"
 msgid "Update from CSV"
 msgstr "Mettre à jour depuis un CSV"
 
+msgid "Update from file"
+msgstr "Mettre à jour depuis un fichier"
+
 msgid "Updated"
 msgstr "Modification"
 
@@ -770,9 +890,17 @@ msgstr[2] "%(num)s enregistrements mis à jour."
 msgid "Upload the file again to preview it."
 msgstr "Envoyez à nouveau le fichier pour afficher son aperçu."
 
+msgid "Use a value instead of an Excel formula or error."
+msgstr "Utilisez une valeur à la place d’une formule ou d’une erreur Excel."
+
 #, python-format
 msgid "Use at most %(limit)s characters."
 msgstr "Saisissez au maximum %(limit)s caractères."
+
+msgid "Use the template’s column names or map your uploaded columns."
+msgstr ""
+"Utilisez les noms de colonnes du modèle ou associez les colonnes "
+"importées."
 
 msgid "Use the template’s column names."
 msgstr "Utilisez les noms de colonnes du modèle."

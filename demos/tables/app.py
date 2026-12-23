@@ -209,6 +209,11 @@ class ProductView(ModelView[Product]):
     searchable = ("sku", "name")
     default_sort = ("sku", "asc")
     export_formats = ("csv", "xlsx")
+    import_formats = ("csv", "xlsx")
+    import_columns = ("sku", "name", "price", "currency")
+    import_match_fields = ("sku",)
+    import_update_columns = ("name", "price")
+    import_upsert = True
 
     def display(self, obj: Product) -> str:
         return obj.name
@@ -229,6 +234,9 @@ class StockMoveView(ModelView[StockMove]):
     list_relation_links = ("product", "warehouse")
     default_sort = ("moved_on", "desc")
     list_filters = ("kind", "warehouse_id", "moved_on")
+    import_formats = ("csv", "xlsx")
+    import_columns = ("product", "warehouse", "kind", "quantity", "moved_on")
+    import_relation_keys: ClassVar[Mapping[str, str]] = {"product": "sku", "warehouse": "name"}
     badges: ClassVar[Mapping[str, Mapping[str, BadgeTone]]] = {
         "kind": {"receipt": "success", "shipment": "accent", "adjustment": "warning"}
     }
@@ -340,9 +348,11 @@ class CoreProductView(TableView[ProductRecord]):
         "currency": FieldChoices(choices=available_currencies),
     }
     export_formats = ("csv", "xlsx")
+    import_formats = ("csv", "xlsx")
     import_columns = ("sku", "name", "price", "currency")
     import_match_fields = ("sku",)
     import_update_columns = ("name", "price")
+    import_upsert = True
     audit_fields = ("name", "price", "currency")
     can_restore = True
     can_reverse = True

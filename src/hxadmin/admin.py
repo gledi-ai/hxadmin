@@ -486,7 +486,7 @@ class HxAdmin:
         if first == "static" or first in self.views:
             raise ValueError(f"Page path {path!r} collides with the admin's {first!r} routes")
 
-    def view_for(self, model: type[Any]) -> ModelView[Any] | None:
+    def view_for(self, model: type[Any] | Table) -> ModelView[Any] | None:
         return next((v for v in self.views.values() if v._source is model), None)
 
     def can_reach(self, request: Request, model: type[Any]) -> bool:

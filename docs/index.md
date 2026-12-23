@@ -10,7 +10,7 @@ Admin interface for FastAPI and async SQLAlchemy 2.0+, rendered with Jinja2, htm
 - Custom pages that share the admin shell.
 - [Declarative dashboards](dashboards.md) with metric cards, charts and reporting tables.
 - CSV export built in; Excel `.xlsx` export with the `xlsx` extra.
-- [Opt-in CSV import and bulk updates](import.md) with a validation preview.
+- [Opt-in CSV and Excel imports with column mapping and bulk updates](import.md) with a validation preview.
 - [File and image fields](forms.md#file-and-image-fields) with configurable storage.
 - [English and French](localization.md) with per-request language selection.
 - Light, dark and system themes.
