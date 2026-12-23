@@ -109,7 +109,13 @@ def render_layout(
 
     def controls(kind: Literal["grid", "row"], row_fields: tuple[FormControl, ...]) -> LayoutNode:
         return LayoutNode(
-            kind, fields=row_fields, has_errors=any(f.name in errors.fields for f in row_fields)
+            kind,
+            fields=row_fields,
+            has_errors=any(
+                f.name in errors.fields
+                or any(key.startswith(f"{f.name}.") for key in errors.fields)
+                for f in row_fields
+            ),
         )
 
     def inline(group: InlineGroup) -> LayoutNode:

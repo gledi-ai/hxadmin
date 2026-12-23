@@ -32,6 +32,7 @@ from hxadmin.dashboard import Dashboard
 from hxadmin.deps import AuthDependency, ConnectionDependency, Database, SessionDependency
 from hxadmin.field_choices import choice_key, is_searchable_choice, lookup_url_for
 from hxadmin.fields import default_widget, field_widget, field_width
+from hxadmin.form_layout import render_layout
 from hxadmin.i18n import (
     SUPPORTED_LOCALES,
     browser_locale,
@@ -47,6 +48,13 @@ from hxadmin.nav import build_nav
 from hxadmin.origin import is_cross_origin, normalize_origin
 from hxadmin.pages import AdminPage, Page, PageEndpoint, PageHandler
 from hxadmin.saved_views import SavedViews
+from hxadmin.structured import (
+    default_item_value,
+    has_field_error,
+    list_item_errors,
+    list_item_field,
+    sub_errors,
+)
 from hxadmin.tables import TableView
 from hxadmin.toasts import FLASH_COOKIE, Toast, encode_flash, hx_trigger, read_flash
 from hxadmin.users import user_initials, user_label
@@ -196,6 +204,15 @@ class HxAdmin:
         env_globals["hx_choice_key"] = choice_key
         env_globals["hx_lookup_url"] = lookup_url_for
         env_globals["hx_is_searchable_choice"] = is_searchable_choice
+        env_globals["hx_sub_errors"] = sub_errors
+        env_globals["hx_list_item_field"] = list_item_field
+        env_globals["hx_list_item_errors"] = list_item_errors
+        env_globals["hx_field_has_error"] = has_field_error
+        env_globals["hx_structured_default"] = default_item_value
+        env_globals["hx_render_layout"] = lambda layout, fields, errors: render_layout(
+            layout, fields, (), errors
+        )
+        env_globals["hx_structured_for"] = lambda view, name: view._structured_fields.get(name)
         env_globals["lucide_icon"] = icon
         env_globals["hx_attrs"] = html_attrs
         env_globals["hx_pick"] = pick

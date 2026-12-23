@@ -17,10 +17,25 @@ async def seed(session: AsyncSession) -> None:
     await session.execute(
         insert(products),
         [
-            {"sku": "KB-01", "name": "Keyboard", "price": Decimal("49.90")},
-            {"sku": "MS-02", "name": "Mouse", "price": Decimal("19.50")},
-            {"sku": "MN-27", "name": "27in monitor", "price": Decimal("229.00")},
-            {"sku": "CB-USB", "name": "USB-C cable", "price": Decimal("7.99")},
+            {
+                "sku": "KB-01",
+                "name": "Keyboard",
+                "price": Decimal("49.90"),
+                "specs": {"warranty_months": 24, "tags": ["mechanical", "usb-c"]},
+            },
+            {
+                "sku": "MS-02",
+                "name": "Mouse",
+                "price": Decimal("19.50"),
+                "specs": {"warranty_months": 12, "tags": ["wireless"]},
+            },
+            {
+                "sku": "MN-27",
+                "name": "27in monitor",
+                "price": Decimal("229.00"),
+                "specs": {"warranty_months": 36, "tags": ["4k", "ips"]},
+            },
+            {"sku": "CB-USB", "name": "USB-C cable", "price": Decimal("7.99"), "specs": None},
         ],
     )
     await session.execute(

@@ -6,7 +6,7 @@ from typing import Annotated, Any, ClassVar
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import Select, false, func, select
+from sqlalchemy import Connection, Select, false, func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
@@ -21,6 +21,7 @@ from hxadmin import (
     BadgeTone,
     Chart,
     ChoiceContext,
+    CollectionField,
     CustomFilter,
     Dashboard,
     DataTable,
@@ -37,6 +38,7 @@ from hxadmin import (
     FormTab,
     FormTabs,
     HxAdmin,
+    ListField,
     ListPreset,
     MetricCard,
     ModelOperation,
@@ -105,11 +107,24 @@ task_dashboard = Dashboard(
 )
 
 
+def _upgrade_demo_schema(conn: Connection) -> None:
+    inspector = inspect(conn)
+    for table_name, column_name in (
+        ("projects", "settings"),
+        ("tasks", "labels"),
+        ("tasks", "checklist"),
+    ):
+        existing = {column["name"] for column in inspector.get_columns(table_name)}
+        if column_name not in existing:
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} JSON"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(upgrade_audit_table)
+        await conn.run_sync(_upgrade_demo_schema)
     async with sessionmaker() as session:
         await seed(session)
     yield
@@ -279,12 +294,42 @@ class ProjectView(DemoPermissions, ModelView[Project]):
     model = Project
     delete_preview = True
     related_create = ("tasks",)
+    form_fields = (
+        "name",
+        "members",
+        "description",
+        CollectionField(
+            "settings",
+            fields=(
+                Field("repository", "str", widget="url", help_text="Source repository URL"),
+                Field(
+                    "visibility",
+                    "enum",
+                    choices=(
+                        ("public", "Public"),
+                        ("internal", "Internal"),
+                        ("private", "Private"),
+                    ),
+                    default="internal",
+                ),
+                CollectionField(
+                    "notifications",
+                    fields=(
+                        Field("enabled", "bool", default=False),
+                        Field("channel", "str", help_text="Chat channel such as #team"),
+                    ),
+                ),
+            ),
+            layout=(FormRow(("repository", "visibility")), "notifications"),
+        ),
+    )
     form_inlines = ("tasks",)
     form_layout = (
         FormTabs(
             "Project settings",
             (
                 FormTab("Overview", (FormRow(("name", "members")), "description")),
+                FormTab("Configuration", ("settings",)),
                 FormTab("Tasks", ("tasks",)),
             ),
         ),
@@ -310,12 +355,38 @@ class TaskView(DemoPermissions, ModelView[Task]):
         "priority": FieldChoices(choices=task_priority_choices, forward=("status",)),
     }
     prevent_stale_writes = True
+    form_fields = (
+        "title",
+        "project",
+        "assignee",
+        "status",
+        "priority",
+        "due_date",
+        ListField(
+            "labels",
+            Field("label", "str", required=True),
+            help_text="Short tags used to group tasks.",
+        ),
+        ListField(
+            "checklist",
+            CollectionField(
+                "item",
+                fields=(
+                    Field("title", "str", required=True),
+                    Field("done", "bool"),
+                ),
+                layout=(FormRow(("title", "done")),),
+            ),
+            help_text="Ordered subtasks tracked inside this task.",
+        ),
+    )
     form_layout = (
         FormSection("Task", ("title", FormRow(("project", "assignee")))),
         FormSection("Planning", (FormRow(("status", "priority")),)),
+        FormSection("Checklist & labels", ("labels", "checklist")),
         FormSection("Schedule", ("due_date",), collapsed=True),
     )
-    audit_fields = ("title", "status", "priority", "due_date", "assignee_id")
+    audit_fields = ("title", "status", "priority", "due_date", "assignee_id", "labels", "checklist")
     approval_fields = ("due_date",)
     can_restore = True
     can_reverse = True
@@ -480,6 +551,34 @@ class TaskView(DemoPermissions, ModelView[Task]):
         obj.assignee = assignee
         target_name = assignee.name if assignee is not None else "Unassigned"
         return ActionResult.message(f"Moved to {project.name} ({target_name}).")
+
+    @action(
+        "add_labels",
+        label="Add labels",
+        icon="tag",
+        bulk=True,
+        audit=True,
+        fields=(
+            ListField(
+                "labels",
+                Field("label", "str", required=True),
+                required=True,
+                help_text="Labels to add to every selected task.",
+            ),
+        ),
+    )
+    async def add_labels(
+        self,
+        request: Request,
+        session: AsyncSession,
+        objs: Sequence[Task],
+        *,
+        labels: list[str],
+    ) -> ActionResult:
+        for task in objs:
+            merged = list(dict.fromkeys([*(task.labels or []), *labels]))
+            task.labels = merged
+        return ActionResult.message(f"Added {len(labels)} label(s) to {len(objs)} task(s).")
 
 
 admin.add_dashboard(

@@ -23,12 +23,14 @@ from hxadmin.field_choices import (
 )
 from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission, FieldRule
 from hxadmin.fields import (
+    CollectionField,
     ExtraField,
     Field,
     FileField,
     FormControl,
     FormWidget,
     ImageField,
+    ListField,
     RelationField,
     derive_fields,
     field_widget,
@@ -40,6 +42,7 @@ from hxadmin.import_files import ImportFormat, check_import_formats
 from hxadmin.import_relations import relation_lookups
 from hxadmin.list_presets import ListPreset, resolve_list_presets
 from hxadmin.pk import pk_clauses_for, pk_string_for
+from hxadmin.structured import structured_readonly
 
 if TYPE_CHECKING:
     from hxadmin.forms import FormErrors
@@ -82,7 +85,9 @@ class ModelView[T]:
     page_size: ClassVar[int] = 25
     page_size_options: ClassVar[tuple[int, ...]] = (5, 10, 25, 50, 100)
     can_view: ClassVar[bool] = True
-    form_fields: ClassVar[tuple[str | Field | ExtraField | FileField, ...]] = ()
+    form_fields: ClassVar[
+        tuple[str | Field | ExtraField | FileField | CollectionField | ListField, ...]
+    ] = ()
     form_exclude: ClassVar[tuple[str, ...]] = ()
     form_inlines: ClassVar[tuple[str, ...]] = ()
     form_layout: ClassVar[FormLayout] = ()
@@ -207,6 +212,9 @@ class ModelView[T]:
             name for name in self.fields if callable(getattr(self, f"format_{name}", None))
         )
         self.writable_fields = self._resolve_form_fields()
+        self._structured_fields: dict[str, CollectionField | ListField] = {
+            f.name: f for f in self.writable_fields if isinstance(f, (CollectionField, ListField))
+        }
         is_table = isinstance(self._source, Table)
         self._choice_order = validate_field_choices(
             owner,
@@ -265,7 +273,11 @@ class ModelView[T]:
                 validate_layout(layout, fields, self.form_inlines, f"{owner}.{option}")
         self.create_schema: type[BaseModel] = build_schema(self._source, self.writable_fields)
         mapped_fields = tuple(
-            f for f in self.writable_fields if isinstance(f, (Field, RelationField))
+            replace(cast(Field, self.fields[f.name]), readonly=f.readonly)
+            if isinstance(f, (CollectionField, ListField))
+            else f
+            for f in self.writable_fields
+            if isinstance(f, (Field, RelationField, CollectionField, ListField))
         )
         self.import_schema = (
             build_schema(self._source, mapped_fields, custom_widgets=False)
@@ -357,7 +369,7 @@ class ModelView[T]:
         for field in self.writable_fields:
             if field.name in unsafe or field.readonly:
                 continue
-            if isinstance(field, Field):
+            if isinstance(field, (Field, CollectionField, ListField)):
                 writable.add(field.name)
             elif (
                 isinstance(field, RelationField)
@@ -491,6 +503,11 @@ class ModelView[T]:
             for upload in (f for f in resolved if isinstance(f, FileField)):
                 if sum(f.name == upload.name for f in resolved) != 1:
                     raise ValueError(f"{type(self).__name__}: duplicate file field {upload.name!r}")
+            for structured in (f for f in resolved if isinstance(f, (CollectionField, ListField))):
+                if sum(f.name == structured.name for f in resolved) != 1:
+                    raise ValueError(
+                        f"{type(self).__name__}: duplicate structured field {structured.name!r}"
+                    )
         else:
             fk_columns = {
                 name
@@ -580,6 +597,10 @@ class ModelView[T]:
         update: list[Field | RelationField] = []
         for name in self.import_update_columns:
             field = edited.get(name)
+            if isinstance(field, (CollectionField, ListField)):
+                if field.readonly:
+                    raise ValueError(f"{owner}: {name!r} is not a writable edit field")
+                field = cast(Field, self.fields[name])
             if not isinstance(field, (Field, RelationField)) or (
                 isinstance(field, Field) and (field.readonly or field.widget == "password")
             ):
@@ -615,7 +636,9 @@ class ModelView[T]:
                 )
         return (*keys, *(create[f.name] for f in common))
 
-    def _resolve_form_field(self, item: str | Field | ExtraField | FileField) -> FormControl:
+    def _resolve_form_field(
+        self, item: str | Field | ExtraField | FileField | CollectionField | ListField
+    ) -> FormControl:
         if isinstance(item, ExtraField):
             owner = type(self).__name__
             name = item.name
@@ -634,6 +657,26 @@ class ModelView[T]:
             return item
         name = item if isinstance(item, str) else item.name
         derived = self._resolve((name,))[0]
+        if isinstance(item, (CollectionField, ListField)):
+            owner = type(self).__name__
+            if not isinstance(derived, Field) or derived.kind != "json" or derived.primary_key:
+                raise ValueError(
+                    f"{owner}: structured field {name!r} must use a non-PK JSON column"
+                )
+            default = derived.default if item.default is None else item.default
+            readonly = item.readonly or derived.readonly
+            if isinstance(item, CollectionField):
+                required = derived.required if item.required is None else item.required
+            else:
+                required = False if item.required is None else item.required
+            resolved = replace(
+                item,
+                nullable=derived.nullable,
+                default=default,
+                required=required,
+                readonly=readonly,
+            )
+            return structured_readonly(resolved) if resolved.readonly else resolved
         if isinstance(item, FileField):
             owner = type(self).__name__
             if (
@@ -782,9 +825,14 @@ class ModelView[T]:
             if access is FieldAccess.HIDDEN:
                 continue
             if access is FieldAccess.READ_ONLY and not field.readonly:
-                field = replace(field, readonly=True, required=False)
-                if isinstance(field, (Field, ExtraField)) and isinstance(field.widget, FormWidget):
-                    field = replace(field, widget=None)
+                if isinstance(field, (CollectionField, ListField)):
+                    field = structured_readonly(field, strip_widgets=True)
+                else:
+                    field = replace(field, readonly=True, required=False)
+                    if isinstance(field, (Field, ExtraField)) and isinstance(
+                        field.widget, FormWidget
+                    ):
+                        field = replace(field, widget=None)
             result.append(field)
         return tuple(result)
 

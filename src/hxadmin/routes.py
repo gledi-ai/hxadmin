@@ -58,10 +58,12 @@ from hxadmin.field_choices import (
     search_field_choices,
 )
 from hxadmin.fields import (
+    CollectionField,
     ExtraField,
     Field,
     FileField,
     FormControl,
+    ListField,
     RelationField,
     field_widget,
 )
@@ -134,6 +136,12 @@ from hxadmin.query import (
 from hxadmin.recovery import reversal_values
 from hxadmin.recovery_routes import build_recovery_router
 from hxadmin.saved_views import LABEL_MAX, SavedView
+from hxadmin.structured import (
+    initial_structured_value,
+    matches_error_field,
+    merge_structured_value,
+    relabel_structured,
+)
 from hxadmin.tables import TableView
 from hxadmin.toasts import Toast, hx_trigger
 from hxadmin.uploads import FileChanges, PreparedFile, file_name, prepare_files, read_model_form
@@ -586,6 +594,14 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             shown = await relabel(
                 admin, request, session, declared.fields, values, relation_scopes=relation_scopes
             )
+        else:
+            for field_ in declared.fields:
+                if isinstance(field_, ExtraField) and field_.widget == "password":
+                    shown.pop(field_.name, None)
+                elif isinstance(field_, (CollectionField, ListField)) and field_.name in values:
+                    shown[field_.name] = relabel_structured(
+                        field_, values[field_.name], created=True
+                    )
         rendered = await render_choice_context(
             admin,
             request,
@@ -661,6 +677,11 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         action_record_pk = None if declared.bulk else view.pk_of(target)
         if declared.fields:
             if data.get("_action_form") == "1":
+                initial_action = {
+                    field.name: initial_structured_value(field, None, created=True)
+                    for field in declared.fields
+                    if isinstance(field, (CollectionField, ListField))
+                }
                 return await _render_action_form(
                     request,
                     session,
@@ -670,7 +691,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     back,
                     detail_pk,
                     target,
-                    raw,
+                    initial_action,
                     FormErrors(),
                     matching_count,
                     action_record_pk=action_record_pk,
@@ -1157,7 +1178,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if isinstance(exc, DataError):
             logger.warning("Save rejected by the database: %s", exc.orig)
             return FormErrors({}, form=_("Couldn't save: the database rejected a value."))
-        if exc.field is not None and any(f.name == exc.field for f in fields):
+        if exc.field is not None and matches_error_field(fields, exc.field):
             return FormErrors({exc.field: exc.message})
         return FormErrors({}, form=exc.message)
 
@@ -1201,7 +1222,15 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         uploads: Sequence[PreparedFile] = (),
         files: FileChanges | None = None,
     ) -> Any:
-        columns = {name: value for name, value in values.items() if name in view.table.c}
+        columns: dict[str, Any] = {}
+        for name, value in values.items():
+            if name not in view.table.c:
+                continue
+            structured = view._structured_fields.get(name)
+            if structured is not None:
+                existing = None if obj is None else view._record_value(obj, name)
+                value = merge_structured_value(structured, value, existing)
+            columns[name] = value
         extra = {name: value for name, value in values.items() if name not in view.table.c}
         proposal = WriteProposal(
             values=view._column_values(columns),
@@ -1305,6 +1334,16 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             request, view.writable_fields if created else view.edit_fields, created=created, obj=obj
         )
         raw = {f.name: raw[f.name] for f in fields if not f.readonly and f.name in raw}
+        for field in fields:
+            if isinstance(field, ExtraField) and field.widget == "password":
+                raw.pop(field.name, None)
+            elif isinstance(field, (CollectionField, ListField)) and field.name in raw:
+                existing_val = (
+                    None if created or obj is None else view._record_value(obj, field.name)
+                )
+                raw[field.name] = relabel_structured(
+                    field, raw[field.name], existing_val, created=created
+                )
         current_values: list[tuple[str, Any]] = []
         if conflict:
             errors = FormErrors(errors.fields, form=_edit_conflict_message())
@@ -1312,6 +1351,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 field
                 for field in fields
                 if isinstance(field, FileField)
+                or (isinstance(field, (CollectionField, ListField)) and not field.readonly)
                 or (
                     isinstance(field, Field)
                     and not field.readonly
@@ -1323,6 +1363,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 value = current[field.name]
                 if isinstance(field, FileField) and value:
                     value = file_name(value)
+                elif isinstance(field, (CollectionField, ListField)) and value is not None:
+                    value = json.dumps(value, ensure_ascii=False)
                 current_values.append((field.label, value))
         shown = initial_values(admin, view, None if created else obj, fields, request=request)
         shown.update(raw)
@@ -1763,6 +1805,17 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             request, original_fields, created=created, obj=None if created else obj
         )
         raw = {f.name: raw[f.name] for f in fields if not f.readonly and f.name in raw}
+        existing_structured: dict[str, Any] = {}
+        if not created:
+            structured_names = [
+                f.name
+                for f in fields
+                if isinstance(f, (CollectionField, ListField)) and not f.readonly
+            ]
+            if structured_names:
+                existing_structured = await session.run_sync(
+                    lambda _: {name: view._record_value(obj, name) for name in structured_names}
+                )
         shown = await relabel(
             admin,
             request,
@@ -1770,6 +1823,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
             [f for f in fields if not f.readonly],
             raw,
             relation_scopes=main_rel_scopes,
+            existing=existing_structured,
+            created=created,
         )
         readonly_fields = [f for f in fields if f.readonly]
         shown.update(
@@ -1789,6 +1844,19 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     shown[removal] = form.get(removal) == "on"
         for change in changes:
             row = change.row
+            row_existing: dict[str, Any] = {}
+            if row.obj is not None:
+                row_structured = [
+                    f.name
+                    for f in row.fields
+                    if isinstance(f, (CollectionField, ListField)) and not f.readonly
+                ]
+                if row_structured:
+                    row_existing = await session.run_sync(
+                        lambda _, r=row, v=change.group.view, names=row_structured: {
+                            name: v._record_value(r.obj, name) for name in names
+                        }
+                    )
             row.values.update(
                 await relabel(
                     admin,
@@ -1797,6 +1865,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     [f for f in row.fields if not f.readonly],
                     change.raw,
                     relation_scopes=inline_rel_scopes.get(row.marker),
+                    existing=row_existing,
+                    created=row.pk is None,
                 )
             )
             for field in row.fields:
@@ -1830,6 +1900,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                 f
                 for f in fields
                 if isinstance(f, FileField)
+                or (isinstance(f, (CollectionField, ListField)) and not f.readonly)
                 or (isinstance(f, RelationField) and f.fk_columns)
                 or (
                     isinstance(f, Field)
@@ -1846,6 +1917,8 @@ def build_router(admin: "HxAdmin") -> APIRouter:
                     value = ", ".join(label for _, label in value) or None
                 elif isinstance(field, FileField) and value:
                     value = file_name(value)
+                elif isinstance(field, (CollectionField, ListField)) and value is not None:
+                    value = json.dumps(value, ensure_ascii=False)
                 current_values.append((field.label, value))
         return _render_form(
             request,
@@ -2839,7 +2912,7 @@ def build_router(admin: "HxAdmin") -> APIRouter:
         if not view.is_action_allowed(request, action_name):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
         control = next((f for f in declared.fields if f.name == field), None)
-        if control is None:
+        if not isinstance(control, (ExtraField, RelationField)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         spec = declared.field_choices.get(field)
         if require_searchable:

@@ -1,0 +1,78 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% set is_inline = structured_inline|default(false) %}
+{% set is_nullable = field.nullable and not field.required and not field.readonly %}
+{% set is_present = (value is not none) or (not is_nullable) %}
+{% set obj_values = value if value is mapping else {} %}
+{% set obj_errors = hx_sub_errors(errors, field.name ~ '.') %}
+{% set next_prefix = control_name ~ '.' %}
+{% set next_depth = (structured_depth|default(0)) + 1 %}
+<div data-structured-object="{{ control_name }}"{% if is_nullable %} x-data="structuredObject({{ is_present|tojson }})"{% endif %}>
+  {% if not field.readonly %}
+    {% if is_nullable %}
+    <input type="hidden" name="_hx_null.{{ control_name }}" value="1" :disabled="present"{% if is_present %} disabled{% endif %}>
+    <input type="hidden" name="_hx_present.{{ control_name }}" value="1" :disabled="!present"{% if not is_present %} disabled{% endif %}>
+    {% else %}
+    <input type="hidden" name="_hx_present.{{ control_name }}" value="1">
+    {% endif %}
+  {% endif %}
+  {% if is_inline and not is_nullable %}
+    {% if field.layout %}
+      {% with form_layout = hx_render_layout(field.layout, field.fields, obj_errors), layout_id = 'layout-' ~ control_id, field_prefix = next_prefix, values = obj_values, errors = obj_errors, structured_depth = next_depth, structured_inline = false %}
+        {% include "hxadmin/form/_layout.html" %}
+      {% endwith %}
+    {% else %}
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {% for sub in field.fields %}
+        {% set _sub_width = field_width(sub) %}
+        <div class="min-w-0{{ ' sm:col-span-2' if _sub_width == 'full' }}" data-field-width="{{ _sub_width }}">
+          {% with field = sub, field_prefix = next_prefix, values = obj_values, errors = obj_errors, structured_depth = next_depth, structured_inline = false %}
+            {% include "hxadmin/form/_field.html" %}
+          {% endwith %}
+        </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% else %}
+  <div class="rounded-lg border bg-surface {{ 'border-danger' if error else 'border-border' }}">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+      <div class="min-w-0">
+        <span class="text-sm font-medium">{{ field.label }}{% if field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</span>
+      </div>
+      {% if is_nullable %}
+      <div class="flex items-center gap-1">
+        <button type="button" data-object-enable x-show="!present"{% if is_present %} x-cloak{% endif %} @click="enable()" class="{{ m.button_classes('secondary', 'sm') }}">{{ m.icon('plus', 'size-4 shrink-0') }}{{ gettext('Set %(field)s', field=field.label|lower) }}</button>
+        <button type="button" data-object-clear x-show="present"{% if not is_present %} x-cloak{% endif %} @click="clear()" class="{{ m.button_classes('ghost', 'sm') }}">{{ gettext('Clear') }}</button>
+      </div>
+      {% endif %}
+    </div>
+    {% if field.readonly and value is none %}
+    <p class="px-3 py-2 text-sm text-fg-muted">—</p>
+    {% else %}
+    {% if is_nullable %}
+    <p x-show="!present"{% if is_present %} x-cloak{% endif %} class="px-3 py-2 text-sm text-fg-muted">{{ gettext('Not set.') }}</p>
+    {% endif %}
+    <fieldset{% if is_nullable %} x-ref="fields" x-show="present" :disabled="!present"{% if not is_present %} x-cloak disabled{% endif %}{% endif %} class="min-w-0 p-3">
+      <legend class="sr-only">{{ field.label }}</legend>
+      {% if field.layout %}
+        {% with form_layout = hx_render_layout(field.layout, field.fields, obj_errors), layout_id = 'layout-' ~ control_id, field_prefix = next_prefix, values = obj_values, errors = obj_errors, structured_depth = next_depth, structured_inline = false %}
+          {% include "hxadmin/form/_layout.html" %}
+        {% endwith %}
+      {% else %}
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {% for sub in field.fields %}
+          {% set _sub_width = field_width(sub) %}
+          <div class="min-w-0{{ ' sm:col-span-2' if _sub_width == 'full' }}" data-field-width="{{ _sub_width }}">
+            {% with field = sub, field_prefix = next_prefix, values = obj_values, errors = obj_errors, structured_depth = next_depth, structured_inline = false %}
+              {% include "hxadmin/form/_field.html" %}
+            {% endwith %}
+          </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </fieldset>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if field.help_text %}<p class="mt-1 text-xs text-fg-muted">{{ field.help_text }}</p>{% endif %}
+  {% if error %}<p class="mt-1 flex items-center gap-1 text-xs text-danger">{{ m.icon('circle-x', 'size-3.5 shrink-0') }}{{ error }}</p>{% endif %}
+</div>

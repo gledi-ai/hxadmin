@@ -17,7 +17,16 @@ from hxadmin.field_choices import (
     RelationChoices,
 )
 from hxadmin.field_permissions import FieldAccess, FieldOperation, FieldPermission
-from hxadmin.fields import ExtraField, Field, FileField, FormWidget, ImageField, RelationField
+from hxadmin.fields import (
+    CollectionField,
+    ExtraField,
+    Field,
+    FileField,
+    FormWidget,
+    ImageField,
+    ListField,
+    RelationField,
+)
 from hxadmin.form_layout import FormLayout, FormRow, FormSection, FormTab, FormTabs
 from hxadmin.forms import FormError
 from hxadmin.list_presets import ListPreset
@@ -35,6 +44,7 @@ __all__ = [
     "Chart",
     "ChoiceContext",
     "ChoiceOperation",
+    "CollectionField",
     "CustomFilter",
     "Dashboard",
     "DataTable",
@@ -61,6 +71,7 @@ __all__ = [
     "ForwardSpec",
     "HxAdmin",
     "ImageField",
+    "ListField",
     "ListPreset",
     "LocalFileStorage",
     "MetricCard",

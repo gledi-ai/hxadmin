@@ -20,10 +20,20 @@ from sqlalchemy.sql.elements import KeyedColumnElement
 from starlette.requests import Request
 
 from hxadmin.deps import Database
-from hxadmin.fields import ExtraField, Field, FileField, FormControl, FormWidget, RelationField
+from hxadmin.fields import (
+    CollectionField,
+    ExtraField,
+    Field,
+    FileField,
+    FormControl,
+    FormWidget,
+    ListField,
+    RelationField,
+)
 from hxadmin.forms import FormErrors, build_schema, validate
 from hxadmin.i18n import gettext as _
 from hxadmin.pk import _pk_keys, fetch_by_pks, pk_string_for
+from hxadmin.structured import structured_definition
 from hxadmin.write_policy import WriteParent
 
 if TYPE_CHECKING:
@@ -236,6 +246,8 @@ def validate_field_choices(
             raise ValueError(f"{owner}: field_choices target {name!r} is not a form field")
         if isinstance(control, FileField):
             raise ValueError(f"{owner}: field_choices cannot target file field {name!r}")
+        if isinstance(control, (CollectionField, ListField)):
+            raise ValueError(f"{owner}: field_choices cannot target structured field {name!r}")
         if isinstance(spec, RelationChoices):
             if not allow_relations:
                 raise ValueError(f"{owner}: RelationChoices for {name!r} requires ModelView")
@@ -275,12 +287,13 @@ def validate_field_choices(
                     f"{owner}: forward relationship {fk_to_relation[fwd.source]!r} "
                     f"instead of foreign key {fwd.source!r} on {name!r}"
                 )
-            if isinstance(source_control, FileField) or (
+            if isinstance(source_control, (FileField, CollectionField, ListField)) or (
                 isinstance(source_control, (Field, ExtraField))
                 and source_control.widget == "password"
             ):
                 raise ValueError(
-                    f"{owner}: cannot forward file or password field {fwd.source!r} on {name!r}"
+                    f"{owner}: cannot forward file, structured, or password field "
+                    f"{fwd.source!r} on {name!r}"
                 )
 
     return _topological_order(owner, specs)
@@ -1117,7 +1130,7 @@ def is_searchable_choice(
 
 def action_schema(
     name: str,
-    fields: Sequence[ExtraField | RelationField],
+    fields: Sequence[ExtraField | RelationField | CollectionField | ListField],
     specs: Mapping[str, FieldChoice[Any]] = MappingProxyType({}),
 ) -> type[BaseModel]:
     """Build a pydantic schema validating raw action form inputs."""
@@ -1128,11 +1141,15 @@ def action_schema(
 
     definitions: dict[str, Any] = {}
     for control in fields:
+        if control.readonly:
+            continue
         if isinstance(control, RelationField):
             if control.multiple and control.required:
                 definitions[control.name] = (list[str], PydField(min_length=1))
             else:
                 definitions[control.name] = _relation_definition(control)
+        elif isinstance(control, (CollectionField, ListField)):
+            definitions[control.name] = structured_definition(control)
         else:
             definitions[control.name] = _extra_definition(control)
     return create_model(

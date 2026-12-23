@@ -21,21 +21,55 @@ async def seed(session: AsyncSession) -> None:
     ada = _account("Ada Lovelace", "ada@example.com")
     linus = _account("Linus Torvalds", "linus@example.com")
     grace = _account("Grace Hopper", "grace@example.com")
-    website = Project(name="Website", description="Marketing site", members=[ada, grace])
-    kernel = Project(name="Kernel", description="Core engine", members=[linus, ada])
+    website = Project(
+        name="Website",
+        description="Marketing site",
+        settings={
+            "repository": "https://example.com/org/website",
+            "visibility": "public",
+            "notifications": {"enabled": True, "channel": "#website"},
+        },
+        members=[ada, grace],
+    )
+    kernel = Project(
+        name="Kernel",
+        description="Core engine",
+        settings={
+            "repository": "https://example.com/org/kernel",
+            "visibility": "internal",
+            "notifications": {"enabled": True, "channel": "#kernel"},
+        },
+        members=[linus, ada],
+    )
     session.add_all(
         [
             Task(
-                title="Design homepage", project=website, assignee=ada, due_date=date(2026, 10, 1)
+                title="Design homepage",
+                project=website,
+                assignee=ada,
+                due_date=date(2026, 10, 1),
+                labels=["design", "launch"],
+                checklist=[
+                    {"title": "Draft wireframes", "done": True},
+                    {"title": "Review responsive layout", "done": False},
+                ],
             ),
-            Task(title="Write copy", project=website, assignee=grace, status=TaskStatus.doing),
-            Task(title="Set up analytics", project=website, priority=5),
+            Task(
+                title="Write copy",
+                project=website,
+                assignee=grace,
+                status=TaskStatus.doing,
+                labels=["content"],
+                checklist=[{"title": "Hero section", "done": True}],
+            ),
+            Task(title="Set up analytics", project=website, priority=5, labels=["tracking"]),
             Task(
                 title="Fix scheduler bug",
                 project=kernel,
                 assignee=linus,
                 status=TaskStatus.done,
                 priority=1,
+                labels=["bug", "scheduler"],
             ),
             Task(title="Add async IO", project=kernel, assignee=ada, due_date=date(2026, 11, 15)),
             Task(title="Benchmark release", project=kernel, status=TaskStatus.todo),

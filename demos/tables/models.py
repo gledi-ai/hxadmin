@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy.orm import DeclarativeBase, Mapped, column_property, relationship
 
@@ -19,6 +20,7 @@ class Product(Base):
     __table__ = products
     name: Mapped[str] = column_property(products.c.name)
     price: Mapped[Decimal] = column_property(products.c.price)
+    specs: Mapped[dict[str, Any] | None] = column_property(products.c.specs)
 
 
 class StockMove(Base):

@@ -10,6 +10,11 @@
 {% set track_deps = (dep_configs is defined and dep_configs) or has_parent_forward|default(false) %}
 {% set control_base = 'mt-1 w-full rounded-md border bg-surface px-3 text-sm ' ~ ('border-danger' if error else 'border-input') %}
 {% set control = 'h-9 ' ~ control_base %}
+{% if widget == 'collection' %}
+{% include "hxadmin/form/_collection.html" %}
+{% elif widget == 'list' %}
+{% include "hxadmin/form/_list.html" %}
+{% else %}
 <div{% if track_deps %} data-field="{{ field.name }}" data-field-prefix="{{ field_prefix|default('') }}"{% endif %}{% if dep %} data-field-dep='{{ dep|tojson|forceescape }}'{% endif %}>
   <label for="{{ control_id }}" class="block text-sm font-medium">{{ field.label }}{% if field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</label>
   {% if field.readonly and (widget == 'relation' or searchable_choice) %}
@@ -100,3 +105,4 @@
   {% if field.help_text %}<p class="mt-1 text-xs text-fg-muted">{{ field.help_text }}</p>{% endif %}
   {% if error %}<p class="mt-1 flex items-center gap-1 text-xs text-danger"{% if widget == 'custom' %} id="{{ error_id }}"{% endif %}>{{ m.icon('circle-x', 'size-3.5 shrink-0') }}{{ error }}</p>{% endif %}
 </div>
+{% endif %}

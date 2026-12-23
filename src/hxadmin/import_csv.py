@@ -1,8 +1,8 @@
 import enum
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 from sqlalchemy import inspect, select
@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from hxadmin.concurrency import lock_edit_query
 from hxadmin.deps import Database
-from hxadmin.fields import Field, RelationField
+from hxadmin.fields import CollectionField, Field, ListField, RelationField
 from hxadmin.forms import (
     FormError,
     FormErrors,
@@ -132,7 +132,11 @@ def plan_import(
     create_schema = view.import_schema
     if view.field_permissions and (not update or upsert):
         mapped_fields = tuple(
-            f for f in view.writable_fields if isinstance(f, (Field, RelationField))
+            replace(cast(Field, view.fields[f.name]), readonly=f.readonly)
+            if isinstance(f, (CollectionField, ListField))
+            else f
+            for f in view.writable_fields
+            if isinstance(f, (Field, RelationField, CollectionField, ListField))
         )
         create_schema = build_schema(
             view._source,

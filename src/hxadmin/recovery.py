@@ -17,7 +17,7 @@ from hxadmin.audit import AuditLog, Snapshot, encode_values, guard_commit, same_
 from hxadmin.concurrency import lock_edit_query
 from hxadmin.deps import Database
 from hxadmin.field_choices import resolve_forwarded_values
-from hxadmin.fields import Field, FormWidget, RelationField
+from hxadmin.fields import CollectionField, Field, FormWidget, ListField, RelationField
 from hxadmin.forms import (
     FormError,
     PreparedValues,
@@ -138,6 +138,11 @@ def _typed_values(view: ModelView[Any], values: Snapshot) -> dict[str, Any]:
     source = view._source
     columns = source.c if isinstance(source, Table) else inspect(source, raiseerr=True).columns
     configured = {field.name: field for field in view.writable_fields if isinstance(field, Field)}
+    structured = {
+        field.name: field
+        for field in view.writable_fields
+        if isinstance(field, (CollectionField, ListField))
+    }
     fields = []
     raw = {}
     for name, value in values.items():
@@ -177,6 +182,19 @@ def _typed_values(view: ModelView[Any], values: Snapshot) -> dict[str, Any]:
                 field.widget.validate(value)
             except ValueError as exc:
                 raise FormError(str(exc), field=name) from exc
+        structured_field = structured.get(name)
+        if structured_field is not None and not structured_field.readonly:
+            _validated_structured, structured_errors = validate(
+                build_schema(
+                    source,
+                    (structured_field,),
+                    custom_widgets=False,
+                    strip_whitespace=False,
+                ),
+                {name: value},
+            )
+            if structured_errors:
+                raise FormError(_("The historical value is no longer valid."), field=name)
         column_type = columns[name].type
         if isinstance(column_type, Uuid) and not column_type.as_uuid and value is not None:
             value = str(value)

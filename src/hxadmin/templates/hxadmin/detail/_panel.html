@@ -40,7 +40,12 @@
   {% set _full = field.kind in ('text', 'json') %}
   <div class="min-w-0 space-y-1{{ ' md:col-span-2' if _full }}" data-field="{{ field.name }}" data-field-width="{{ 'full' if _full else 'half' }}">
     <dt class="text-xs font-medium text-fg-muted">{{ field.label }}</dt>
+    {% set structured_field = none if field.name in view.formatted else hx_structured_for(view, field.name) %}
+    {% if structured_field is not none %}
+    <dd class="text-sm break-words">{% with structured_value = view.cell(obj, field.name) %}{% include "hxadmin/detail/_structured.html" %}{% endwith %}</dd>
+    {% else %}
     <dd class="text-sm break-words">{{ m.cell(view, field, view.cell(obj, field.name)) }}</dd>
+    {% endif %}
   </div>
   {% endfor %}
 </dl>

@@ -19,6 +19,7 @@ from pydantic import (
 )
 from pydantic import Field as PydField
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Enum,
     Integer,
@@ -38,17 +39,27 @@ from starlette.requests import Request
 
 from hxadmin.concurrency import lock_edit_query
 from hxadmin.fields import (
+    CollectionField,
     ExtraField,
     Field,
     FieldKind,
     FileField,
     FormControl,
     FormWidget,
+    ListField,
     RelationField,
 )
 from hxadmin.i18n import current_locale
 from hxadmin.i18n import gettext as _
 from hxadmin.pk import fetch_by_pks, pk_string_for
+from hxadmin.structured import (
+    initial_structured_value,
+    merge_structured_value,
+    parse_structured,
+    relabel_structured,
+    structured_definition,
+    to_json_value,
+)
 
 if TYPE_CHECKING:
     from hxadmin.admin import HxAdmin
@@ -179,6 +190,10 @@ def build_schema(
             continue
         if isinstance(field, RelationField):
             definitions[field.name] = _relation_definition(field)
+        elif isinstance(field, (CollectionField, ListField)):
+            definitions[field.name] = structured_definition(
+                field, custom_widgets=custom_widgets, strip_whitespace=strip_whitespace
+            )
         elif isinstance(field, ExtraField):
             definitions[field.name] = _extra_definition(field)
         elif isinstance(field, Field):
@@ -261,6 +276,8 @@ def parse_form(
                 raw[field_.name] = [v for v in form.getlist(name) if isinstance(v, str) and v != ""]
             else:
                 raw[field_.name] = _single(form, name) or None
+        elif isinstance(field_, (CollectionField, ListField)):
+            raw[field_.name] = parse_structured(field_, form, name)
         elif isinstance(field_, ExtraField):
             if field_.kind == "bool" and not isinstance(field_.widget, FormWidget):
                 raw[field_.name] = _single(form, name) == "on"
@@ -341,15 +358,21 @@ def validate(schema: type[BaseModel], raw: Mapping[str, Any]) -> tuple[dict[str,
         for error in exc.errors():
             loc = error["loc"]
             if loc:
-                fields.setdefault(str(loc[0]), _message(error))
+                path = ".".join(str(part) for part in loc)
+                fields.setdefault(path, _message(error))
             elif form is None:
                 form = error["msg"]
         return {}, FormErrors(fields, form)
-    return model.model_dump(exclude_unset=True), FormErrors()
+    dumped = model.model_dump()
+    return {name: dumped[name] for name in model.model_fields_set}, FormErrors()
 
 
 def column_value(type_: TypeEngine[Any], value: Any) -> Any:
-    if value is None or not isinstance(type_, Enum) or type_.enum_class is None:
+    if value is None:
+        return None
+    if isinstance(type_, JSON):
+        return to_json_value(value)
+    if not isinstance(type_, Enum) or type_.enum_class is None:
         return value
     members: dict[str, enum.Enum] = {str(m.value): m for m in type_.enum_class}
     return members[str(value)]
@@ -451,7 +474,7 @@ async def _assignments(
     obj: Any | None,
     *,
     relation_scopes: Mapping[str, Select[Any]] | None = None,
-) -> AsyncIterator[tuple[Field | RelationField, Any]]:
+) -> AsyncIterator[tuple[Field | RelationField | CollectionField | ListField, Any]]:
     columns = cast(Mapper[Any], inspect(view.model)).columns
     for field in fields:
         if field.readonly or field.name not in values:
@@ -464,6 +487,10 @@ async def _assignments(
                 related = await resolve_relation(admin, request, session, field, value)
             await _check_related_write(admin, request, session, view, field, obj, related)
             yield field, related
+        elif isinstance(field, (CollectionField, ListField)):
+            existing = view._record_value(obj, field.name) if obj is not None else None
+            merged = merge_structured_value(field, value, existing)
+            yield field, column_value(columns[field.name].type, merged)
         elif isinstance(field, Field):
             yield field, column_value(columns[field.name].type, value)
 
@@ -564,6 +591,9 @@ def initial_values(
             values[field_.name] = (
                 [] if obj is None else _relation_initial(admin, field_, obj, request)
             )
+        elif isinstance(field_, (CollectionField, ListField)):
+            existing = None if obj is None else view._record_value(obj, field_.name)
+            values[field_.name] = initial_structured_value(field_, existing, created=obj is None)
         elif isinstance(field_, Field):
             values[field_.name] = _column_initial(view, field_, obj)
         elif isinstance(field_, FileField) and obj is not None:
@@ -583,12 +613,21 @@ async def relabel(
     raw: Mapping[str, Any],
     *,
     relation_scopes: Mapping[str, Select[Any]] | None = None,
+    existing: Mapping[str, Any] | None = None,
+    created: bool = True,
 ) -> dict[str, Any]:
     """Prepare a failed submission for display, resolving relation labels and omitting passwords."""
     values = dict(raw)
     for field_ in fields:
         if isinstance(field_, ExtraField) and field_.widget == "password":
             values.pop(field_.name, None)
+        elif isinstance(field_, (CollectionField, ListField)) and field_.name in raw:
+            values[field_.name] = relabel_structured(
+                field_,
+                raw[field_.name],
+                existing.get(field_.name) if existing is not None else None,
+                created=created,
+            )
         if not isinstance(field_, RelationField):
             continue
         value = raw.get(field_.name)

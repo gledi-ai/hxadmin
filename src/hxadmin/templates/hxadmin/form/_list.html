@@ -1,0 +1,87 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% set depth = structured_depth|default(0) %}
+{% set placeholder = '__HX_KEY_' ~ depth ~ '__' %}
+{% set is_nullable = field.nullable and not field.required and not field.readonly %}
+{% set is_present = (value is not none) or (not is_nullable) %}
+{% set items = value if value is sequence and value is not string and value is not mapping else [] %}
+{% set next_prefix = control_name ~ '.' %}
+{% set next_depth = depth + 1 %}
+{% set item_is_collection = field_widget(field.field) == 'collection' %}
+{% set item_label = field.field.label %}
+{% set add_text = field.add_label or gettext('Add %(item)s', item=item_label|lower) %}
+{% set proto_field = hx_list_item_field(field.field, placeholder) %}
+{% set proto_values = {placeholder: hx_structured_default(field.field)} %}
+{% set proto_errors = hx_sub_errors(errors, '__hx_empty__.') %}
+<div data-structured-list="{{ control_name }}"
+     x-data="structuredList({{ items|length }}, {{ placeholder|tojson|forceescape }}, {{ is_present|tojson }}, {{ field.max_items|tojson }})">
+  {% if not field.readonly %}
+    {% if is_nullable %}
+    <input type="hidden" name="_hx_null.{{ control_name }}" value="1" :disabled="present"{% if is_present %} disabled{% endif %}>
+    <input type="hidden" name="_hx_present.{{ control_name }}" value="1" :disabled="!present"{% if not is_present %} disabled{% endif %}>
+    {% else %}
+    <input type="hidden" name="_hx_present.{{ control_name }}" value="1">
+    {% endif %}
+  {% endif %}
+  <div class="rounded-lg border bg-surface {{ 'border-danger' if error else 'border-border' }}">
+    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+      <div class="min-w-0">
+        <span class="text-sm font-medium">{{ field.label }}{% if field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}</span>
+      </div>
+      {% if not field.readonly %}
+      <div class="flex items-center gap-1">
+        {% if is_nullable %}
+        <button type="button" data-list-clear x-show="present"{% if not is_present %} x-cloak{% endif %} @click="clear()" class="{{ m.button_classes('ghost', 'sm') }}">{{ gettext('Clear') }}</button>
+        {% endif %}
+        <button type="button" data-list-add @click="add()" :disabled="maxItems !== null && count >= maxItems"{% if field.max_items is not none and items|length >= field.max_items %} disabled{% endif %} class="{{ m.button_classes('secondary', 'sm') }}">{{ m.icon('plus', 'size-4 shrink-0') }}{{ add_text }}</button>
+      </div>
+      {% endif %}
+    </div>
+    <div x-ref="items" data-list-items class="divide-y divide-border">
+      {% for item in items %}
+      {% set item_key = loop.index0|string %}
+      {% set item_field_bound = hx_list_item_field(field.field, item_key) %}
+      {% set item_values = {item_key: item} %}
+      {% set item_errors = hx_list_item_errors(errors, field.name, item_key) %}
+      <div data-list-item class="border-t border-border bg-surface-2 p-3">
+        {% if not field.readonly %}
+        <input type="hidden" name="_hx_order.{{ control_name }}" value="{{ item_key }}">
+        {% endif %}
+        <div data-list-header class="mb-2 flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-fg-muted">{{ item_label }} <span data-list-index>#{{ loop.index }}</span></span>
+          {% if not field.readonly %}
+          <div class="flex items-center gap-1">
+            {{ m.icon_button('arrow-up', gettext('Move up'), variant='ghost', size='sm', disabled=loop.first, attrs={'data-list-move-up': '1', '@click.stop': "move($el.closest('[data-list-item]'), -1)"}) }}
+            {{ m.icon_button('arrow-down', gettext('Move down'), variant='ghost', size='sm', disabled=loop.last, attrs={'data-list-move-down': '1', '@click.stop': "move($el.closest('[data-list-item]'), 1)"}) }}
+            {{ m.icon_button('trash-2', gettext('Remove'), variant='danger', size='sm', attrs={'data-list-remove': '1', '@click.stop': "remove($el.closest('[data-list-item]'))"}) }}
+          </div>
+          {% endif %}
+        </div>
+        {% with field = item_field_bound, field_prefix = next_prefix, values = item_values, errors = item_errors, structured_depth = next_depth, structured_inline = item_is_collection %}
+          {% include "hxadmin/form/_field.html" %}
+        {% endwith %}
+      </div>
+      {% endfor %}
+    </div>
+    <p x-show="count === 0"{% if items %} x-cloak{% endif %} class="border-t border-border px-3 py-2 text-sm text-fg-muted">{% if is_nullable %}<span x-show="!present"{% if is_present %} x-cloak{% endif %}>{{ gettext('Not set.') }}</span><span x-show="present"{% if not is_present %} x-cloak{% endif %}>{{ gettext('No items yet.') }}</span>{% else %}{{ gettext('No items yet.') }}{% endif %}</p>
+    {% if not field.readonly %}
+    <template x-ref="template">
+      <div data-list-item class="border-t border-border bg-surface-2 p-3">
+        <input type="hidden" name="_hx_order.{{ control_name }}" value="{{ placeholder }}">
+        <div data-list-header class="mb-2 flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-fg-muted">{{ item_label }} <span data-list-index></span></span>
+          <div class="flex items-center gap-1">
+            {{ m.icon_button('arrow-up', gettext('Move up'), variant='ghost', size='sm', attrs={'data-list-move-up': '1', '@click.stop': "move($el.closest('[data-list-item]'), -1)"}) }}
+            {{ m.icon_button('arrow-down', gettext('Move down'), variant='ghost', size='sm', attrs={'data-list-move-down': '1', '@click.stop': "move($el.closest('[data-list-item]'), 1)"}) }}
+            {{ m.icon_button('trash-2', gettext('Remove'), variant='danger', size='sm', attrs={'data-list-remove': '1', '@click.stop': "remove($el.closest('[data-list-item]'))"}) }}
+          </div>
+        </div>
+        {% with field = proto_field, field_prefix = next_prefix, values = proto_values, errors = proto_errors, structured_depth = next_depth, structured_inline = item_is_collection %}
+          {% include "hxadmin/form/_field.html" %}
+        {% endwith %}
+      </div>
+    </template>
+    {% endif %}
+  </div>
+  {% if field.help_text %}<p class="mt-1 text-xs text-fg-muted">{{ field.help_text }}</p>{% endif %}
+  {% if error %}<p class="mt-1 flex items-center gap-1 text-xs text-danger">{{ m.icon('circle-x', 'size-3.5 shrink-0') }}{{ error }}</p>{% endif %}
+</div>

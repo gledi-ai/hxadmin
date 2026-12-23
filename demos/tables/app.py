@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from fastapi import FastAPI, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import Select, event, func, select
+from sqlalchemy import Connection, Select, event, func, inspect, select, text
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncSession,
@@ -28,15 +28,18 @@ from hxadmin import (
     BadgeTone,
     Chart,
     ChoiceContext,
+    CollectionField,
     Dashboard,
     DataTable,
     ExtraField,
+    Field,
     FieldAccess,
     FieldChoice,
     FieldChoices,
     FieldOperation,
     FieldPermission,
     HxAdmin,
+    ListField,
     MetricCard,
     ModelView,
     ReportContext,
@@ -104,11 +107,18 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
+def _upgrade_tables_schema(conn: Connection) -> None:
+    existing = {column["name"] for column in inspect(conn).get_columns("products")}
+    if "specs" not in existing:
+        conn.execute(text("ALTER TABLE products ADD COLUMN specs JSON"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(metadata.create_all)
         await conn.run_sync(upgrade_audit_table)
+        await conn.run_sync(_upgrade_tables_schema)
     async with sessionmaker() as session:
         await seed(session)
     yield
@@ -185,6 +195,17 @@ class ProductRecord:
     name: str
     price: Decimal
     currency: str
+    specs: dict[str, Any] | None = None
+
+
+PRODUCT_SPECS_FIELD = CollectionField(
+    "specs",
+    label="Specifications",
+    fields=(
+        Field("warranty_months", "int", label="Warranty (months)", default=12),
+        ListField("tags", Field("tag", "str", required=True), help_text="Catalog tags."),
+    ),
+)
 
 
 def price_access(
@@ -204,6 +225,7 @@ class ProductView(ModelView[Product]):
         "price": {"edit": price_access},
     }
     list_editable = ("price",)
+    form_fields = ("sku", "name", "price", "currency", PRODUCT_SPECS_FIELD)
     category = "Inventory"
     icon = "package"
     searchable = ("sku", "name")
@@ -338,6 +360,7 @@ class CoreProductView(TableView[ProductRecord]):
     name_plural = "Products"
     icon = "package"
     list_columns = ("sku", "name", "price", "currency")
+    form_fields = ("sku", "name", "price", "currency", PRODUCT_SPECS_FIELD)
     searchable = ("sku", "name")
     list_editable = ("price", "currency")
     field_permissions: ClassVar[Mapping[str, FieldPermission[ProductRecord]]] = {
@@ -353,12 +376,12 @@ class CoreProductView(TableView[ProductRecord]):
     import_match_fields = ("sku",)
     import_update_columns = ("name", "price")
     import_upsert = True
-    audit_fields = ("name", "price", "currency")
+    audit_fields = ("name", "price", "currency", "specs")
     can_restore = True
     can_reverse = True
 
     def map_row(self, row: Mapping[str, Any]) -> ProductRecord:
-        return ProductRecord(row["sku"], row["name"], row["price"], row["currency"])
+        return ProductRecord(row["sku"], row["name"], row["price"], row["currency"], row["specs"])
 
     def display(self, obj: ProductRecord) -> str:
         return obj.name

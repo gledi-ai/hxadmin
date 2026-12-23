@@ -12,13 +12,14 @@ from sqlalchemy.orm import Mapper
 from starlette.responses import Response
 
 from hxadmin.field_choices import FieldChoice, FieldChoices, validate_field_choices
-from hxadmin.fields import ExtraField, RelationField, label_for
+from hxadmin.fields import CollectionField, ExtraField, ListField, RelationField, label_for
 from hxadmin.icons import check_icon
+from hxadmin.structured import structured_readonly
 from hxadmin.toasts import Toast, ToastLevel
 
 type ActionMethod = Literal["GET", "POST"]
 type ActionHandler = Callable[..., Awaitable[Any]]
-type ActionField = ExtraField | RelationField
+type ActionField = ExtraField | RelationField | CollectionField | ListField
 
 ACTION_ATTR = "__hxadmin_action__"
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -106,9 +107,10 @@ def action[F: ActionHandler](
     names: set[str] = set()
     resolved_fields: list[ActionField] = []
     for field in fields:
-        if not isinstance(field, (ExtraField, RelationField)):
+        if not isinstance(field, (ExtraField, RelationField, CollectionField, ListField)):
             raise TypeError(
-                f"Action {name!r}: fields must be ExtraField instances or RelationField instances"
+                f"Action {name!r}: fields must be ExtraField instances, "
+                "RelationField, CollectionField, or ListField instances"
             )
         if (
             not field.name.isidentifier()
@@ -126,6 +128,8 @@ def action[F: ActionHandler](
                     f"Action {name!r}: relation field {field.name!r} target must be a mapped model"
                 )
             resolved_fields.append(field)
+        elif isinstance(field, (CollectionField, ListField)):
+            resolved_fields.append(structured_readonly(field) if field.readonly else field)
         else:
             has_dynamic = isinstance(choices_map.get(field.name), FieldChoices)
             if field.kind == "other" or (

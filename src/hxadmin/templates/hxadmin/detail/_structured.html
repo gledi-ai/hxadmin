@@ -1,0 +1,79 @@
+{% import "hxadmin/_macros.html" as m with context %}
+{% set s_widget = field_widget(structured_field) %}
+{% if structured_value is none %}
+<span class="text-fg-subtle">—</span>
+{% elif s_widget == 'collection' %}
+  {% if structured_value is mapping %}
+  <dl class="grid grid-cols-1 gap-3 rounded-lg border border-border bg-surface-2 p-3 sm:grid-cols-2" data-structured-detail="collection">
+    {% for sub in structured_field.fields %}
+    {% set sub_widget = field_widget(sub) %}
+    {% set sub_val = structured_value.get(sub.name) %}
+    {% set sub_full = sub_widget in ('collection', 'list', 'textarea', 'json') %}
+    <div class="min-w-0 space-y-1{{ ' sm:col-span-2' if sub_full }}">
+      <dt class="text-xs font-medium text-fg-muted">{{ sub.label }}</dt>
+      <dd class="text-sm break-words">
+        {% if sub_widget in ('collection', 'list') %}
+          {% with structured_field = sub, structured_value = sub_val %}{% include "hxadmin/detail/_structured.html" %}{% endwith %}
+        {% elif sub_val is none %}
+          <span class="text-fg-subtle">—</span>
+        {% elif sub_widget == 'password' %}
+          ••••••
+        {% elif sub.kind == 'bool' %}
+          <span aria-label="{{ gettext('Yes') if sub_val else gettext('No') }}" class="{{ 'text-accent' if sub_val else 'text-fg-muted' }}">{{ m.icon('check' if sub_val else 'x', 'size-4 inline') }}</span>
+        {% elif sub.kind == 'enum' %}
+          {% set choices_map = dict(sub.choices) %}
+          {{ m.badge(choices_map.get(sub_val|string, sub_val)) }}
+        {% elif sub.kind == 'json' %}
+          <pre class="overflow-x-auto rounded-md bg-surface p-2 font-mono text-xs">{{ sub_val|json_pretty }}</pre>
+        {% else %}
+          {{ sub_val|hx_display_value }}
+        {% endif %}
+      </dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <pre class="overflow-x-auto rounded-md bg-surface-2 p-2 font-mono text-xs">{{ structured_value|json_pretty }}</pre>
+  {% endif %}
+{% elif s_widget == 'list' %}
+  {% if structured_value is sequence and structured_value is not string and structured_value is not mapping %}
+    {% if not structured_value %}
+    <span class="text-fg-muted">{{ gettext('No items yet.') }}</span>
+    {% else %}
+    {% set item_widget = field_widget(structured_field.field) %}
+    {% if item_widget in ('collection', 'list') %}
+    <div class="space-y-2" data-structured-detail="list">
+      {% for item in structured_value %}
+      <div class="rounded-lg border border-border bg-surface p-3">
+        <div class="mb-2 text-xs font-medium text-fg-muted">{{ structured_field.field.label }} #{{ loop.index }}</div>
+        {% with structured_field = structured_field.field, structured_value = item %}{% include "hxadmin/detail/_structured.html" %}{% endwith %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <ul class="list-disc space-y-1 pl-4" data-structured-detail="list">
+      {% for item in structured_value %}
+      <li class="break-words">
+        {% if item is none %}
+          <span class="text-fg-subtle">—</span>
+        {% elif item_widget == 'password' %}
+          ••••••
+        {% elif structured_field.field.kind == 'bool' %}
+          <span aria-label="{{ gettext('Yes') if item else gettext('No') }}" class="{{ 'text-accent' if item else 'text-fg-muted' }}">{{ m.icon('check' if item else 'x', 'size-4 inline') }}</span>
+        {% elif structured_field.field.kind == 'enum' %}
+          {% set choices_map = dict(structured_field.field.choices) %}
+          {{ m.badge(choices_map.get(item|string, item)) }}
+        {% elif structured_field.field.kind == 'json' %}
+          <pre class="overflow-x-auto rounded-md bg-surface-2 p-2 font-mono text-xs">{{ item|json_pretty }}</pre>
+        {% else %}
+          {{ item|hx_display_value }}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+  {% else %}
+  <pre class="overflow-x-auto rounded-md bg-surface-2 p-2 font-mono text-xs">{{ structured_value|json_pretty }}</pre>
+  {% endif %}
+{% endif %}

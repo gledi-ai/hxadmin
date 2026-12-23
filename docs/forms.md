@@ -127,6 +127,104 @@ Cyclic dependencies are rejected at registration. When a controlling field chang
 
 Try this in the ORM demo (`make demo`) under **Tasks** (changing **Project** refreshes and validates **Assignee**, and changing **Status** updates **Priority**; **Reassign** uses dependent pickers in an action dialog) and in the Core tables demo (`make demo/tables`) at `/core-admin/` where **Currency** queries `exchange_rates` over `AsyncConnection`.
 
+## Structured JSON editors and repeatable fields
+
+Use `CollectionField` and `ListField` to edit JSON objects, arrays, and nested embedded data with typed controls instead of raw JSON textareas. Plain JSON columns that are not replaced with `CollectionField` or `ListField` keep the existing monospace JSON textarea editor.
+
+```python
+from hxadmin import CollectionField, Field, FormRow, ListField, ModelView
+
+
+@admin.register
+class ProjectView(ModelView[Project]):
+    model = Project
+    form_fields = (
+        "name",
+        CollectionField(
+            "settings",
+            fields=(
+                Field("repository", "str", widget="url"),
+                Field(
+                    "visibility",
+                    "enum",
+                    choices=(
+                        ("public", "Public"),
+                        ("internal", "Internal"),
+                        ("private", "Private"),
+                    ),
+                    default="internal",
+                ),
+                CollectionField(
+                    "notifications",
+                    fields=(
+                        Field("enabled", "bool", default=False),
+                        Field("channel", "str"),
+                    ),
+                ),
+            ),
+            layout=(FormRow(("repository", "visibility")), "notifications"),
+        ),
+    )
+
+
+@admin.register
+class TaskView(ModelView[Task]):
+    model = Task
+    form_fields = (
+        "title",
+        ListField("labels", Field("label", "str", required=True)),
+        ListField(
+            "checklist",
+            CollectionField(
+                "item",
+                fields=(
+                    Field("title", "str", required=True),
+                    Field("done", "bool"),
+                ),
+                layout=(FormRow(("title", "done")),),
+            ),
+            min_items=0,
+            max_items=20,
+        ),
+    )
+```
+
+### `CollectionField`
+
+`CollectionField(name, fields, *, label="", layout=(), required=None, nullable=False, default=None, help_text=None, readonly=False, validator=None, preserve_unknown_keys=True)` edits a JSON object with individually typed sub-fields:
+
+- `fields` accepts any sequence of `Field`, `ExtraField`, `CollectionField`, or `ListField` definitions, reusing the same field kinds, widgets (including `FormWidget`), choices, help text, and validation rules.
+- `layout` accepts a [`FormLayout`](#organizing-forms) (`FormRow`, `FormSection`, `FormTabs`, `FormTab`) to organize nested fields. Nested sections expand and tabs highlight automatically when a child field fails validation.
+- Sub-fields without an explicit `required=True` are optional. Blank optional sub-fields store `None`, and unchecked checkboxes store `False`.
+- `validator(value)` optionally validates the parsed dictionary (with typed Python values) and raises `ValueError` to report a collection-level error.
+- On `ModelView` and `TableView`, `CollectionField` binds to a non-primary-key `JSON` column and derives `nullable`, `default` (when unset on the field), `required` (when `required=None`), and `readonly` from the column.
+- When `preserve_unknown_keys=True` (the default), editing an existing record preserves unconfigured keys already stored in the JSON object on the server without exposing them to the browser. Read-only sub-fields always keep their existing persisted values on edit.
+
+### `ListField`
+
+`ListField(name, field, *, label="", required=None, nullable=False, default=None, min_items=None, max_items=None, add_label=None, help_text=None, readonly=False, validator=None)` edits an ordered JSON array:
+
+- `field` defines the repeated element and can be a scalar `Field`/`ExtraField`, a `CollectionField` for arrays of structured objects, or another `ListField` for nested arrays.
+- Operators get add, remove, and move-up / move-down reorder controls. Adding a row clones a client-side prototype pre-filled with the item's defaults and activates date pickers and nested lists automatically.
+- `required=True` requires at least one item. `min_items` and `max_items` enforce bounds on the server (and disable **Add** at `max_items`). `validator(items)` checks the validated list and raises `ValueError` on failure.
+- On `ModelView` and `TableView`, a non-nullable `JSON` column allows an empty list `[]` unless `required=True` or `min_items` is set.
+
+### Nullable values, defaults, types, and errors
+
+- For nullable `CollectionField` and `ListField` columns (when not `required=True`), operators can leave the value unset (`None`), set/add data, or click **Clear** to reset it back to `None`. Untouched `None` stays `None` and untouched `{}` / `[]` stays empty so unrelated edits do not produce spurious audit diffs.
+- `default` may be a literal `dict`/`list` or a zero-argument callable; mutable defaults are copied per request. Existing stored data whose shape does not match the configured structure renders safely without failing the page.
+- Date, datetime, time, decimal, and UUID sub-fields are validated with their Python types (including inside `validator` callbacks) and serialized as ISO / string values when stored in a SQLAlchemy `JSON` column.
+- Validation errors attach to exact nested paths (such as `settings.notifications.channel` or `checklist.1.title`), preserve submitted values and reordered list positions on HTTP 422, strip password sub-fields, and keep read-only sub-field values.
+- `FormError(message, field="checklist.0.title")` raised from `validate_write`, `on_save`, `on_save_form`, or an action handler highlights the targeted nested field.
+
+### Permissions, audit history, detail views, and write policy
+
+- [`field_permissions`](views.md#permissions-per-field) apply to structured columns: `FieldAccess.HIDDEN` omits them from forms and parsing; `FieldAccess.READ_ONLY` makes every nested control read-only, removes add/remove/reorder/clear controls, and ignores submitted values.
+- `audit_fields`, `prevent_stale_writes`, `validate_write` (`WriteProposal.values`), `can_restore` / `can_reverse`, `form_inlines`, `TableView`, and [action forms](actions.md#action-forms) all work with `CollectionField` and `ListField`. CSV / Excel import continues to accept JSON strings for the underlying column.
+- Record detail pages render structured `CollectionField` and `ListField` values as nested definition lists and item cards (unless a `format_<field>` hook overrides the column).
+
+Try this in the ORM demo (`make demo`) under **Projects** (`settings` nested object in tabs) and **Tasks** (`labels` scalar list, `checklist` object list, and the **Add labels** bulk action), and in the Core tables demo (`make demo/tables`) at `/core-admin/` under **Products** (`specs`).
+
 ## Custom widgets
 
 Use `FormWidget` with `Field` or `ExtraField` to reuse an input template and its server-side rules across model forms. It works with the field types hxadmin already supports. For example, edit a JSON array of tags as comma-separated text.

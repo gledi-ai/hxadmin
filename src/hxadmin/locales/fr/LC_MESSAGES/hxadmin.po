@@ -1289,3 +1289,37 @@ msgstr ""
 #, python-format
 msgid "Search %(field)s…"
 msgstr "Rechercher %(field)s…"
+
+#, python-format
+msgid "Add at least %(limit)s item."
+msgid_plural "Add at least %(limit)s items."
+msgstr[0] "Ajoutez au moins %(limit)s élément."
+msgstr[1] "Ajoutez au moins %(limit)s éléments."
+msgstr[2] "Ajoutez au moins %(limit)s éléments."
+
+#, python-format
+msgid "Add at most %(limit)s item."
+msgid_plural "Add at most %(limit)s items."
+msgstr[0] "Ajoutez au maximum %(limit)s élément."
+msgstr[1] "Ajoutez au maximum %(limit)s éléments."
+msgstr[2] "Ajoutez au maximum %(limit)s éléments."
+
+#, python-format
+msgid "Set %(field)s"
+msgstr "Définir %(field)s"
+
+#, python-format
+msgid "Add %(item)s"
+msgstr "Ajouter : %(item)s"
+
+msgid "Not set."
+msgstr "Non défini."
+
+msgid "No items yet."
+msgstr "Aucun élément pour le moment."
+
+msgid "Move up"
+msgstr "Monter"
+
+msgid "Move down"
+msgstr "Descendre"

@@ -11,7 +11,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from starlette.datastructures import FormData
 
 from hxadmin.deps import Database
-from hxadmin.fields import Field, FileField, FormControl, RelationField
+from hxadmin.fields import CollectionField, Field, FileField, FormControl, ListField, RelationField
 
 if TYPE_CHECKING:
     from hxadmin.views import ModelView
@@ -25,7 +25,9 @@ def edit_baseline(view: "ModelView[Any]", obj: Any, fields: Sequence[FormControl
     for field in fields:
         if field.readonly:
             continue
-        if isinstance(field, Field) and field.kind != "other":
+        if (isinstance(field, Field) and field.kind != "other") or isinstance(
+            field, (CollectionField, ListField)
+        ):
             names.append(field.name)
         elif isinstance(field, RelationField):
             names.extend(field.fk_columns)

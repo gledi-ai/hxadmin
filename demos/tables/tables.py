@@ -1,6 +1,17 @@
 import enum
 
-from sqlalchemy import Column, Date, Enum, ForeignKey, Integer, MetaData, Numeric, String, Table
+from sqlalchemy import (
+    JSON,
+    Column,
+    Date,
+    Enum,
+    ForeignKey,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+)
 
 metadata = MetaData()
 
@@ -27,6 +38,7 @@ products = Table(
     Column("name", String, nullable=False),
     Column("price", Numeric(10, 2), nullable=False),
     Column("currency", String(3), nullable=False, default="EUR"),
+    Column("specs", JSON),
 )
 
 stock_moves = Table(

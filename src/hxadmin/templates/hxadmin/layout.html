@@ -126,6 +126,100 @@
           },
         };
       });
+      Alpine.data("structuredObject", function (initialPresent) {
+        return {
+          present: Boolean(initialPresent),
+          enable: function () {
+            this.present = true;
+            this.$nextTick(() => {
+              const fields = this.$refs.fields;
+              if (!fields) return;
+              const focusable = Array.from(
+                fields.querySelectorAll(
+                  "input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)"
+                )
+              ).find((el) => el.getClientRects && el.getClientRects().length);
+              if (focusable) focusable.focus();
+            });
+          },
+          clear: function () {
+            this.present = false;
+          },
+        };
+      });
+      Alpine.data("structuredList", function (initialCount, placeholder, initialPresent, maxItems) {
+        return {
+          present: Boolean(initialPresent),
+          nextKey: Number(initialCount) || 0,
+          count: Number(initialCount) || 0,
+          maxItems: maxItems === null || maxItems === undefined ? null : Number(maxItems),
+          init: function () {
+            this.sync();
+          },
+          items: function () {
+            if (!this.$refs.items) return [];
+            return Array.from(this.$refs.items.children).filter(
+              (el) => el.hasAttribute && el.hasAttribute("data-list-item")
+            );
+          },
+          sync: function () {
+            const list = this.items();
+            this.count = list.length;
+            list.forEach(function (item, index) {
+              const header = item.querySelector(":scope > [data-list-header]");
+              if (!header) return;
+              const badge = header.querySelector("[data-list-index]");
+              if (badge) badge.textContent = "#" + (index + 1);
+              const up = header.querySelector("[data-list-move-up]");
+              if (up) up.disabled = index === 0;
+              const down = header.querySelector("[data-list-move-down]");
+              if (down) down.disabled = index === list.length - 1;
+            });
+          },
+          add: function () {
+            if (this.maxItems !== null && this.count >= this.maxItems) return;
+            const tpl = this.$refs.template;
+            const container = this.$refs.items;
+            if (!tpl || !container) return;
+            const key = String(this.nextKey++);
+            const html = tpl.innerHTML.split(placeholder).join(key);
+            container.insertAdjacentHTML("beforeend", html);
+            this.present = true;
+            this.sync();
+            const added = this.items().slice(-1)[0];
+            this.$nextTick(() => {
+              if (!added) return;
+              const focusable = Array.from(
+                added.querySelectorAll(
+                  "input:not([type=hidden], [readonly], :disabled), select:not(:disabled), textarea:not([readonly], :disabled)"
+                )
+              ).find((el) => el.getClientRects && el.getClientRects().length);
+              if (focusable) focusable.focus();
+            });
+          },
+          remove: function (item) {
+            if (!item || !item.parentElement) return;
+            item.remove();
+            this.sync();
+          },
+          move: function (item, delta) {
+            const container = this.$refs.items;
+            if (!item || !container) return;
+            const list = this.items();
+            const index = list.indexOf(item);
+            const target = index + delta;
+            if (index < 0 || target < 0 || target >= list.length) return;
+            if (delta < 0) container.insertBefore(item, list[target]);
+            else container.insertBefore(item, list[target].nextSibling);
+            this.sync();
+          },
+          clear: function () {
+            if (this.$refs.items) this.$refs.items.innerHTML = "";
+            this.present = false;
+            this.sync();
+          },
+        };
+      });
       Alpine.data("theme", function () {
         return {
           mode: localStorage.getItem("hxadmin-theme") || "light",
